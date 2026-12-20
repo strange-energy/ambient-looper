@@ -116,6 +116,87 @@ function pitchLoudnessScale(freq: number): number {
   return Math.max(0.42, 1 / Math.pow(freq / 261.63, 0.38));
 }
 
+interface ActiveVoice {
+  env: GainNode;
+  endAt: number;
+}
+
+const activeVoicesByKey = new Map<string, ActiveVoice[]>();
+
+function maxVoicesForType(voice: SynthVoiceId): number {
+  if (voice === 'subDrone') return 1;
+  if (voice === 'singingBowl' || voice === 'airyPad' || voice === 'windBreath') return 2;
+  return 3;
+}
+
+function stealFadeSecForType(voice: SynthVoiceId): number {
+  if (voice === 'subDrone') return 0.11;
+  if (voice === 'singingBowl' || voice === 'airyPad' || voice === 'windBreath') return 0.12;
+  return 0.09;
+}
+
+function fadeOutVoice(voice: ActiveVoice, atTime: number, fadeSec: number): void {
+  try {
+    voice.env.gain.cancelScheduledValues(atTime);
+    const cur = Math.max(EPS, voice.env.gain.value || EPS);
+    voice.env.gain.setValueAtTime(cur, atTime);
+    voice.env.gain.linearRampToValueAtTime(0, atTime + fadeSec);
+    voice.endAt = Math.min(voice.endAt, atTime + fadeSec + 0.01);
+  } catch {
+    // ignore
+  }
+}
+
+function registerVoice(
+  voiceKey: string,
+  voiceType: SynthVoiceId,
+  env: GainNode,
+  time: number,
+  endAt: number
+): void {
+  let list = activeVoicesByKey.get(voiceKey);
+  if (!list) {
+    list = [];
+    activeVoicesByKey.set(voiceKey, list);
+  }
+
+  // Prune finished voices
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].endAt <= time) {
+      list.splice(i, 1);
+    }
+  }
+
+  const cap = maxVoicesForType(voiceType);
+  const fadeSec = stealFadeSecForType(voiceType);
+  while (list.length >= cap) {
+    const oldest = list.shift();
+    if (oldest) {
+      fadeOutVoice(oldest, time, fadeSec);
+    }
+  }
+
+  list.push({ env, endAt });
+}
+
+export function releaseChannelVoices(voiceKey: string, now: number, fadeSec = 0.12): void {
+  const list = activeVoicesByKey.get(voiceKey);
+  if (!list) return;
+  for (const v of list) {
+    fadeOutVoice(v, now, fadeSec);
+  }
+  activeVoicesByKey.delete(voiceKey);
+}
+
+export function releaseAllVoices(now: number, fadeSec = 0.12): void {
+  for (const list of activeVoicesByKey.values()) {
+    for (const v of list) {
+      fadeOutVoice(v, now, fadeSec);
+    }
+  }
+  activeVoicesByKey.clear();
+}
+
 /**
  * Trigger one of the 8 crystal-clear procedural ambient voices at exact Web Audio time `time`.
  */
@@ -125,8 +206,10 @@ export function triggerSynthVoice(
   voice: SynthVoiceId,
   time: number,
   beatDurationSec: number,
-  destination: AudioNode
+  destination: AudioNode,
+  voiceKey?: string
 ): void {
+  const key = voiceKey || seq.id;
   const freq = noteToFreq(seq.note);
   const comp = pitchLoudnessScale(freq);
   const decayNorm = Math.max(0.05, Math.min(1, seq.decay));
@@ -141,10 +224,11 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.32 * comp, time + 0.016);
-      env.gain.exponentialRampToValueAtTime(0.11 * comp, time + dur * 0.28);
+      env.gain.linearRampToValueAtTime(0.26 * comp, time + 0.016);
+      env.gain.exponentialRampToValueAtTime(0.09 * comp, time + dur * 0.28);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+      registerVoice(key, voice, env, time, time + dur + 0.03);
 
       const fund = ctx.createOscillator();
       fund.type = 'sine';
@@ -197,11 +281,12 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.24 * comp, time + 0.012);
-      env.gain.linearRampToValueAtTime(0.36 * comp, time + 0.028);
-      env.gain.exponentialRampToValueAtTime(0.15 * comp, time + dur * 0.3);
+      env.gain.linearRampToValueAtTime(0.19 * comp, time + 0.012);
+      env.gain.linearRampToValueAtTime(0.28 * comp, time + 0.028);
+      env.gain.exponentialRampToValueAtTime(0.12 * comp, time + dur * 0.3);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+      registerVoice(key, voice, env, time, time + dur + 0.03);
 
       const maxCutoff = Math.min(4800, freq * (2.2 + bright * 4.5));
       const minCutoff = Math.max(220, freq * 1.4);
@@ -217,7 +302,7 @@ export function triggerSynthVoice(
       oscFund.type = 'sine';
       oscFund.frequency.setValueAtTime(freq, time);
       const fundGain = ctx.createGain();
-      fundGain.gain.value = 0.78;
+      fundGain.gain.value = 0.72;
 
       // Soft detuned warm body
       const oscBody = ctx.createOscillator();
@@ -225,15 +310,15 @@ export function triggerSynthVoice(
       oscBody.frequency.setValueAtTime(freq, time);
       oscBody.detune.setValueAtTime(1.5, time);
       const bodyGain = ctx.createGain();
-      bodyGain.gain.value = 0.18;
+      bodyGain.gain.value = 0.16;
 
       // 2nd harmonic (warm octave overtone, decays faster than fundamental)
       const oscH2 = ctx.createOscillator();
       oscH2.type = 'sine';
       oscH2.frequency.setValueAtTime(freq * 2, time);
       const h2Gain = ctx.createGain();
-      h2Gain.gain.value = 0.24;
-      h2Gain.gain.setValueAtTime(0.24, time);
+      h2Gain.gain.value = 0.2;
+      h2Gain.gain.setValueAtTime(0.2, time);
       h2Gain.gain.exponentialRampToValueAtTime(EPS, time + dur * 0.55);
 
       // Delicate 3rd harmonic (felt warmth scaled by brightness)
@@ -286,10 +371,11 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.24 * comp, time + attack);
-      env.gain.exponentialRampToValueAtTime(0.14 * comp, time + dur * 0.55);
+      env.gain.linearRampToValueAtTime(0.2 * comp, time + attack);
+      env.gain.exponentialRampToValueAtTime(0.11 * comp, time + dur * 0.55);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+      registerVoice(key, voice, env, time, time + dur + 0.04);
 
       const lowCut = Math.max(280, freq * 1.4);
       const peakCut = Math.min(8200, freq * (2.5 + bright * 5.0));
@@ -345,10 +431,11 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.36 * comp, time + 0.008);
-      env.gain.exponentialRampToValueAtTime(0.09 * comp, time + dur * 0.22);
+      env.gain.linearRampToValueAtTime(0.28 * comp, time + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.075 * comp, time + dur * 0.22);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+      registerVoice(key, voice, env, time, time + dur + 0.03);
 
       const startCut = Math.min(9500, freq * (4.0 + bright * 7.5));
       const filter = ctx.createBiquadFilter();
@@ -391,10 +478,11 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.32 * comp, time + 0.012);
-      env.gain.exponentialRampToValueAtTime(0.13 * comp, time + dur * 0.35);
+      env.gain.linearRampToValueAtTime(0.26 * comp, time + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.1 * comp, time + dur * 0.35);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.02);
+      registerVoice(key, voice, env, time, time + dur + 0.04);
 
       const body = ctx.createOscillator();
       body.type = 'sine';
@@ -459,27 +547,35 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.28 * comp, time + 0.055);
-      env.gain.exponentialRampToValueAtTime(0.14 * comp, time + dur * 0.4);
+      env.gain.linearRampToValueAtTime(0.22 * comp, time + 0.065);
+      env.gain.exponentialRampToValueAtTime(0.12 * comp, time + dur * 0.42);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.025);
+      registerVoice(key, voice, env, time, time + dur + 0.05);
+
+      const silkLPF = ctx.createBiquadFilter();
+      silkLPF.type = 'lowpass';
+      silkLPF.Q.value = 0.5;
+      silkLPF.frequency.value = Math.min(7200, freq * (4 + bright * 5));
 
       const osc1 = ctx.createOscillator();
       osc1.type = 'sine';
       osc1.frequency.setValueAtTime(freq, time);
+      const fundGain = ctx.createGain();
+      fundGain.gain.value = 0.72;
 
       const osc1Beat = ctx.createOscillator();
       osc1Beat.type = 'sine';
-      osc1Beat.frequency.setValueAtTime(freq + 1.1, time);
+      osc1Beat.frequency.setValueAtTime(freq + 0.75, time);
 
       const beatGain = ctx.createGain();
-      beatGain.gain.value = 0.45;
+      beatGain.gain.value = 0.26;
 
       const partial2 = ctx.createOscillator();
       partial2.type = 'sine';
       partial2.frequency.setValueAtTime(freq * 2.756, time);
 
-      const p2Peak = 0.06 + bright * 0.12;
+      const p2Peak = 0.045 + bright * 0.085;
       const partial2Gain = ctx.createGain();
       partial2Gain.gain.value = p2Peak;
       partial2Gain.gain.setValueAtTime(p2Peak, time);
@@ -490,20 +586,22 @@ export function triggerSynthVoice(
       partial3.frequency.setValueAtTime(freq * 5.404, time);
 
       const highAtten = freq > 520 ? 520 / freq : 1;
-      const p3Peak = (0.015 + bright * 0.045) * highAtten;
+      const p3Peak = (0.01 + bright * 0.028) * highAtten;
       const partial3Gain = ctx.createGain();
       partial3Gain.gain.value = p3Peak;
       partial3Gain.gain.setValueAtTime(p3Peak, time);
       partial3Gain.gain.exponentialRampToValueAtTime(EPS, time + dur * 0.3);
 
-      osc1.connect(env);
+      osc1.connect(fundGain);
+      fundGain.connect(silkLPF);
       osc1Beat.connect(beatGain);
-      beatGain.connect(env);
+      beatGain.connect(silkLPF);
       partial2.connect(partial2Gain);
-      partial2Gain.connect(env);
+      partial2Gain.connect(silkLPF);
       partial3.connect(partial3Gain);
-      partial3Gain.connect(env);
+      partial3Gain.connect(silkLPF);
 
+      silkLPF.connect(env);
       env.connect(destination);
 
       osc1.start(time);
@@ -516,7 +614,7 @@ export function triggerSynthVoice(
       partial2.stop(time + dur + 0.05);
       partial3.stop(time + dur + 0.05);
 
-      scheduleCleanup(osc1, [env, beatGain, partial2Gain, partial3Gain]);
+      scheduleCleanup(osc1, [silkLPF, fundGain, env, beatGain, partial2Gain, partial3Gain]);
       break;
     }
 
@@ -531,16 +629,17 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.46, time + 0.18);
-      env.gain.exponentialRampToValueAtTime(0.3, time + dur * 0.58);
+      env.gain.linearRampToValueAtTime(0.36, time + 0.18);
+      env.gain.exponentialRampToValueAtTime(0.24, time + dur * 0.58);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.03);
+      registerVoice(key, voice, env, time, time + dur + 0.05);
 
-      const baseCut = 320 + bright * 900;
-      const swellCut = Math.min(2200, baseCut * 1.45);
+      const baseCut = 260 + bright * 680;
+      const swellCut = Math.min(1800, baseCut * 1.4);
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.Q.value = 0.65;
+      filter.Q.value = 0.6;
       filter.frequency.value = baseCut;
       filter.frequency.setValueAtTime(baseCut, time);
       filter.frequency.linearRampToValueAtTime(swellCut, time + 0.26);
@@ -551,22 +650,22 @@ export function triggerSynthVoice(
       subOsc.type = 'sine';
       subOsc.frequency.setValueAtTime(subFreq, time);
       const subGain = ctx.createGain();
-      subGain.gain.value = 0.82;
+      subGain.gain.value = 0.8;
 
       // Warm octave harmonic for unmistakable presence on any speaker or headphone
       const octSine = ctx.createOscillator();
       octSine.type = 'sine';
       octSine.frequency.setValueAtTime(subFreq * 2, time);
       const octSineGain = ctx.createGain();
-      octSineGain.gain.value = 0.36;
+      octSineGain.gain.value = 0.26;
 
-      // Subtle detuned analog octave companion (stays 100% in-key in every scale)
+      // Ultra-gentle analog octave companion (stays 100% in-key in every scale)
       const octTri = ctx.createOscillator();
       octTri.type = 'triangle';
       octTri.frequency.setValueAtTime(subFreq * 2, time);
-      octTri.detune.setValueAtTime(3, time);
+      octTri.detune.setValueAtTime(2.5, time);
       const octTriGain = ctx.createGain();
-      octTriGain.gain.value = 0.1 + bright * 0.1;
+      octTriGain.gain.value = 0.04 + bright * 0.06;
 
       subOsc.connect(subGain);
       octSine.connect(octSineGain);
@@ -600,7 +699,7 @@ export function triggerSynthVoice(
     case 'windBreath': {
       const dur = 1.3 + decayNorm * 3.8;
       const attack = dur * 0.28;
-      const windPeak = (0.52 * comp) / Math.sqrt(Math.max(1, freq / 261.63));
+      const windPeak = (0.4 * comp) / Math.sqrt(Math.max(1, freq / 261.63));
 
       const env = ctx.createGain();
       env.gain.value = 0;
@@ -608,6 +707,7 @@ export function triggerSynthVoice(
       env.gain.linearRampToValueAtTime(windPeak, time + attack);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.025);
+      registerVoice(key, voice, env, time, time + dur + 0.05);
 
       const noise = ctx.createBufferSource();
       noise.buffer = getNoiseBuffer(ctx);
@@ -688,8 +788,8 @@ export function triggerCustomSample(
   const env = ctx.createGain();
   env.gain.value = 0;
   env.gain.setValueAtTime(0, time);
-  env.gain.linearRampToValueAtTime(0.85, time + 0.008);
-  env.gain.setValueAtTime(0.85, Math.max(time + 0.012, time + windowDur - fadeOut));
+  env.gain.linearRampToValueAtTime(0.55, time + 0.008);
+  env.gain.setValueAtTime(0.55, Math.max(time + 0.012, time + windowDur - fadeOut));
   env.gain.exponentialRampToValueAtTime(EPS, time + windowDur);
   env.gain.linearRampToValueAtTime(0, time + windowDur + 0.015);
 

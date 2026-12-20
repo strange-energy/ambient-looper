@@ -70,6 +70,12 @@ export function createAnalogChorus(ctx: AudioContext): AnalogChorusNode {
   const wetGain = ctx.createGain();
   wetGain.gain.value = 0;
 
+  // Wet-path high-pass so chorus adds airy stereo width to mids/highs without phase-smearing sub bass
+  const bbdHPF = ctx.createBiquadFilter();
+  bbdHPF.type = 'highpass';
+  bbdHPF.frequency.value = 160;
+  bbdHPF.Q.value = 0.65;
+
   // BBD bucket-brigade dark warmth filter
   const bbdLPF = ctx.createBiquadFilter();
   bbdLPF.type = 'lowpass';
@@ -104,7 +110,8 @@ export function createAnalogChorus(ctx: AudioContext): AnalogChorusNode {
   input.connect(dryGain);
   dryGain.connect(output);
 
-  input.connect(bbdLPF);
+  input.connect(bbdHPF);
+  bbdHPF.connect(bbdLPF);
   bbdLPF.connect(delayL);
   bbdLPF.connect(delayR);
   delayL.connect(merger, 0, 0);
@@ -131,7 +138,7 @@ export function createAnalogChorus(ctx: AudioContext): AnalogChorusNode {
     } catch {
       // ignore
     }
-    for (const n of [input, output, dryGain, wetGain, bbdLPF, delayL, delayR, merger, lfoL, lfoR, depthL, depthR]) {
+    for (const n of [input, output, dryGain, wetGain, bbdHPF, bbdLPF, delayL, delayR, merger, lfoL, lfoR, depthL, depthR]) {
       try {
         n.disconnect();
       } catch {
@@ -257,29 +264,35 @@ export function createCassetteTape(ctx: AudioContext): CassetteTapeNode {
   wearLfo.connect(wearDepth);
   wearDepth.connect(wearGain.gain);
 
-  // Tape EQ & magnetic saturation
+  // Tape EQ & gentle magnetic saturation (pre-sat low shelf prevents sub-bass IMD with high sine partials)
   const tapeHPF = ctx.createBiquadFilter();
   tapeHPF.type = 'highpass';
   tapeHPF.frequency.value = 42;
 
+  const preSatShelf = ctx.createBiquadFilter();
+  preSatShelf.type = 'lowshelf';
+  preSatShelf.frequency.value = 140;
+  preSatShelf.gain.value = 0;
+
   const headBump = ctx.createBiquadFilter();
   headBump.type = 'peaking';
-  headBump.frequency.value = 110;
+  headBump.frequency.value = 95;
   headBump.Q.value = 0.8;
   headBump.gain.value = 0;
 
   const driveIn = ctx.createGain();
   driveIn.gain.value = 1;
 
-  // Soft asymmetric magnetic tape curve
+  // Studio-grade gentle magnetic curve: unity slope at 0, soft rounding only on peaks
   const satCurve = new Float32Array(2048);
+  const satNorm = 1.15;
   for (let i = 0; i < satCurve.length; i++) {
     const x = (i / (satCurve.length - 1)) * 2 - 1;
-    satCurve[i] = Math.tanh(x * 1.65 + x * x * 0.08) / Math.tanh(1.65);
+    satCurve[i] = Math.tanh(x * satNorm) / satNorm;
   }
   const tapeSat = ctx.createWaveShaper();
   tapeSat.curve = satCurve;
-  tapeSat.oversample = '2x';
+  tapeSat.oversample = '4x';
 
   const driveOut = ctx.createGain();
   driveOut.gain.value = 1;
@@ -320,11 +333,12 @@ export function createCassetteTape(ctx: AudioContext): CassetteTapeNode {
 
   input.connect(tapeDelay);
   tapeDelay.connect(tapeHPF);
-  tapeHPF.connect(headBump);
-  headBump.connect(driveIn);
+  tapeHPF.connect(preSatShelf);
+  preSatShelf.connect(driveIn);
   driveIn.connect(tapeSat);
   tapeSat.connect(driveOut);
-  driveOut.connect(tapeLPF);
+  driveOut.connect(headBump);
+  headBump.connect(tapeLPF);
   tapeLPF.connect(wearGain);
   wearGain.connect(wetGain);
   wetGain.connect(output);
@@ -361,15 +375,18 @@ export function createCassetteTape(ctx: AudioContext): CassetteTapeNode {
     if (enabled) {
       wowDepth.gain.setTargetAtTime(0.0028 * ww, now, 0.04);
       flutterDepth.gain.setTargetAtTime(0.00048 * fl, now, 0.04);
-      headBump.gain.setTargetAtTime(3.5 * (0.35 * amt + 0.65 * ag), now, 0.04);
-      driveIn.gain.setTargetAtTime(1 + 1.65 * amt, now, 0.04);
-      driveOut.gain.setTargetAtTime(1 / (1 + 0.65 * amt), now, 0.04);
+      preSatShelf.gain.setTargetAtTime(-3.5 * (0.3 + 0.7 * amt), now, 0.04);
+      headBump.gain.setTargetAtTime(2.2 * (0.35 * amt + 0.65 * ag), now, 0.04);
+      driveIn.gain.setTargetAtTime(1 + 0.75 * amt, now, 0.04);
+      driveOut.gain.setTargetAtTime(1 / (1 + 0.55 * amt), now, 0.04);
       const lpfFreq = 2400 * Math.pow(16000 / 2400, tn);
       tapeLPF.frequency.setTargetAtTime(lpfFreq, now, 0.04);
       wearGain.gain.setTargetAtTime(1 - ag * 0.09, now, 0.04);
       wearDepth.gain.setTargetAtTime(ag * 0.09, now, 0.04);
-      hissGain.gain.setTargetAtTime(0.018 * hs, now, 0.04);
+      hissGain.gain.setTargetAtTime(0.014 * hs, now, 0.04);
     } else {
+      preSatShelf.gain.setTargetAtTime(0, now, 0.04);
+      headBump.gain.setTargetAtTime(0, now, 0.04);
       wowDepth.gain.setTargetAtTime(0, now, 0.04);
       flutterDepth.gain.setTargetAtTime(0, now, 0.04);
       wearGain.gain.setTargetAtTime(1, now, 0.04);
@@ -401,6 +418,7 @@ export function createCassetteTape(ctx: AudioContext): CassetteTapeNode {
       wearLfo,
       wearDepth,
       tapeHPF,
+      preSatShelf,
       headBump,
       driveIn,
       tapeSat,
@@ -568,12 +586,12 @@ export function createShimmerPitchShifter(ctx: AudioContext): ShimmerNode {
 
   const hpf = ctx.createBiquadFilter();
   hpf.type = 'highpass';
-  hpf.frequency.value = 520;
+  hpf.frequency.value = 600;
   hpf.Q.value = 0.6;
 
   const lpf = ctx.createBiquadFilter();
   lpf.type = 'lowpass';
-  lpf.frequency.value = 6200;
+  lpf.frequency.value = 5600;
   lpf.Q.value = 0.7;
 
   const mixGain = ctx.createGain();
@@ -602,7 +620,7 @@ export function createShimmerPitchShifter(ctx: AudioContext): ShimmerNode {
 
   const setMix = (mix: number, now: number) => {
     const m = Math.max(0, Math.min(1, mix));
-    mixGain.gain.setTargetAtTime(m * 0.55, now, 0.04);
+    mixGain.gain.setTargetAtTime(m * 0.42, now, 0.04);
   };
 
   const destroy = () => {

@@ -38,7 +38,6 @@ import type {
 
 interface SequenceBus {
   input: GainNode;
-  limiter: DynamicsCompressorNode;
   chorus: AnalogChorusNode;
   stutter: StutterGateNode;
   drift: OrganicDriftNode;
@@ -84,6 +83,7 @@ export class AmbientAudioEngine {
   private freezeTank!: FreezeTankNode;
   private stereoWidthNode!: StereoWidthNode;
   private sleepFadeGain!: GainNode;
+  private postCeiling!: GainNode;
   private masterGain!: GainNode;
   private metronomeGain!: GainNode;
   private cassetteTape!: CassetteTapeNode;
@@ -156,10 +156,13 @@ export class AmbientAudioEngine {
     this.reverbSend = ctx.createGain();
     this.delaySend = ctx.createGain();
 
-    // Master HPF -> Global Cassette Tape -> Gentle Glue Compressor -> Master Gain -> Analyser -> Destination
+    // Master HPF -> Headroom Trim -> Cassette Tape -> Stereo Width -> Gentle Glue -> Master Gain -> Sleep Fade -> Safety Limiter -> Ceiling -> Analyser
     const masterHPF = ctx.createBiquadFilter();
     masterHPF.type = 'highpass';
-    masterHPF.frequency.value = 24;
+    masterHPF.frequency.value = 26;
+
+    const mixHeadroom = ctx.createGain();
+    mixHeadroom.gain.value = 0.62;
 
     this.cassetteTape = createCassetteTape(ctx);
     this.cassetteTape.setParams(
@@ -173,12 +176,24 @@ export class AmbientAudioEngine {
       ctx.currentTime
     );
 
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -6;
-    compressor.knee.value = 18;
-    compressor.ratio.value = 2.4;
-    compressor.attack.value = 0.022;
-    compressor.release.value = 0.28;
+    // Ultra-gentle musical glue (35ms attack is strictly slower than a 30 Hz sub wave -> zero bass IMD)
+    const masterGlue = ctx.createDynamicsCompressor();
+    masterGlue.threshold.value = -10;
+    masterGlue.knee.value = 24;
+    masterGlue.ratio.value = 1.6;
+    masterGlue.attack.value = 0.035;
+    masterGlue.release.value = 0.32;
+
+    // Transparent brickwall safety limiter (idle during normal playback; prevents any digital clipping)
+    const safetyLimiter = ctx.createDynamicsCompressor();
+    safetyLimiter.threshold.value = -1.5;
+    safetyLimiter.knee.value = 6;
+    safetyLimiter.ratio.value = 12;
+    safetyLimiter.attack.value = 0.003;
+    safetyLimiter.release.value = 0.14;
+
+    this.postCeiling = ctx.createGain();
+    this.postCeiling.gain.value = 0.94;
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.masterVolume;
@@ -206,9 +221,10 @@ export class AmbientAudioEngine {
 
     const revHPF = ctx.createBiquadFilter();
     revHPF.type = 'highpass';
-    revHPF.frequency.value = 180;
+    revHPF.frequency.value = 220;
 
     const convolver = ctx.createConvolver();
+    convolver.normalize = false;
     convolver.buffer = generateAmbientReverbIR(ctx, 4.4, 2.6);
 
     const revLPF = ctx.createBiquadFilter();
@@ -280,12 +296,15 @@ export class AmbientAudioEngine {
     this.delayWetGain.connect(masterHPF);
 
     this.dryBus.connect(masterHPF);
-    masterHPF.connect(this.cassetteTape.input);
+    masterHPF.connect(mixHeadroom);
+    mixHeadroom.connect(this.cassetteTape.input);
     this.cassetteTape.output.connect(this.stereoWidthNode.input);
-    this.stereoWidthNode.output.connect(compressor);
-    compressor.connect(this.masterGain);
+    this.stereoWidthNode.output.connect(masterGlue);
+    masterGlue.connect(this.masterGain);
     this.masterGain.connect(this.sleepFadeGain);
-    this.sleepFadeGain.connect(this.analyser);
+    this.sleepFadeGain.connect(safetyLimiter);
+    safetyLimiter.connect(this.postCeiling);
+    this.postCeiling.connect(this.analyser);
     this.metronomeGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
@@ -418,13 +437,6 @@ export class AmbientAudioEngine {
     const input = ctx.createGain();
     input.gain.value = Math.max(0, Math.min(1.2, seq.volume));
 
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -6;
-    limiter.knee.value = 18;
-    limiter.ratio.value = 2.5;
-    limiter.attack.value = 0.025;
-    limiter.release.value = 0.25;
-
     const chorus = createAnalogChorus(ctx);
     chorus.setAmount(seq.chorus, now);
 
@@ -447,8 +459,8 @@ export class AmbientAudioEngine {
     const delTap = ctx.createGain();
     delTap.gain.value = Math.max(0, Math.min(1, seq.delaySend));
 
-    input.connect(limiter);
-    limiter.connect(chorus.input);
+    // Pure linear 32-bit float channel bus (no per-channel compressor to prevent bass IMD/buzz)
+    input.connect(chorus.input);
     chorus.output.connect(stutter.input);
     stutter.output.connect(drift.input);
     drift.output.connect(panner);
@@ -462,7 +474,6 @@ export class AmbientAudioEngine {
 
     const bus: SequenceBus = {
       input,
-      limiter,
       chorus,
       stutter,
       drift,
@@ -487,7 +498,6 @@ export class AmbientAudioEngine {
         bus.drift.destroy();
         try {
           bus.input.disconnect();
-          bus.limiter.disconnect();
           bus.panner.disconnect();
           bus.dryTap.disconnect();
           bus.revTap.disconnect();
@@ -1059,7 +1069,7 @@ export class AmbientAudioEngine {
 
     const bus = this.getOrCreateSequenceBus(seq);
     if (seq.source.kind === 'synth') {
-      triggerSynthVoice(this.ctx, seq, seq.source.voice, time, beatDurationSec, bus.input);
+      triggerSynthVoice(this.ctx, seq, seq.source.voice, time, beatDurationSec, bus.input, seq.id);
     } else if (seq.source.kind === 'sample') {
       const loaded = getSample(seq.source.sampleId);
       if (loaded) {
@@ -1095,7 +1105,7 @@ export class AmbientAudioEngine {
 
   public async startRecording(): Promise<void> {
     const ctx = this.ensureContext();
-    await this.recorder.start(ctx, this.sleepFadeGain);
+    await this.recorder.start(ctx, this.postCeiling);
   }
 
   public stopRecording(sceneLabel?: string): RecordedSession | null {

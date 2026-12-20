@@ -72,8 +72,16 @@ export function generateAmbientReverbIR(
       }
     }
 
-    // Gentle normalization for consistent headroom
-    const norm = 0.42 / maxPeak;
+    // RMS-normalized for predictable unity gain with convolver.normalize = false
+    let sumSq = 0;
+    for (let i = 0; i < length; i++) {
+      sumSq += data[i] * data[i];
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, length));
+    const targetRms = 0.022;
+    const peakLimit = 0.35;
+    const rmsScale = rms > 0.00001 ? targetRms / rms : 1;
+    const norm = Math.min(rmsScale, peakLimit / maxPeak);
     for (let i = 0; i < length; i++) {
       data[i] *= norm;
     }
