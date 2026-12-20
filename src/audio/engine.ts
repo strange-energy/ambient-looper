@@ -101,6 +101,7 @@ export class AmbientAudioEngine {
   private shimmerMix = 0;
   private stereoWidth = 1;
   private reverbFreeze = false;
+  private freezeRelease = 2.0;
   private sleepFadeLevel = 1;
   private cassetteEnabled = false;
   private cassetteAmount = 0.52;
@@ -173,11 +174,11 @@ export class AmbientAudioEngine {
     );
 
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.value = -9;
-    compressor.knee.value = 14;
-    compressor.ratio.value = 3.2;
-    compressor.attack.value = 0.008;
-    compressor.release.value = 0.22;
+    compressor.threshold.value = -6;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 2.4;
+    compressor.attack.value = 0.022;
+    compressor.release.value = 0.28;
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.masterVolume;
@@ -217,10 +218,10 @@ export class AmbientAudioEngine {
     this.shimmer = createShimmerPitchShifter(ctx);
     this.shimmer.setMix(this.shimmerMix, ctx.currentTime);
     this.shimmerFeedbackGain = ctx.createGain();
-    this.shimmerFeedbackGain.gain.value = this.shimmerMix * 0.28;
+    this.shimmerFeedbackGain.gain.value = this.shimmerMix * 0.18;
 
     this.freezeTank = createFreezeTank(ctx);
-    this.freezeTank.setFreeze(this.reverbFreeze, ctx.currentTime);
+    this.freezeTank.setFreeze(this.reverbFreeze, ctx.currentTime, this.freezeRelease);
 
     this.reverbWetGain = ctx.createGain();
     this.reverbWetGain.gain.value = this.reverbMix;
@@ -236,7 +237,8 @@ export class AmbientAudioEngine {
     revLPF.connect(this.reverbWetGain);
     this.reverbWetGain.connect(masterHPF);
 
-    this.reverbSend.connect(this.freezeTank.input);
+    // Tap Freeze Tank post-convolver so it captures diffused velvet reverb tails instead of sharp dry transients
+    convolver.connect(this.freezeTank.input);
     this.freezeTank.output.connect(masterHPF);
 
     // Tempo-synced Stereo Ping-Pong Delay
@@ -344,7 +346,12 @@ export class AmbientAudioEngine {
     }
 
     this.setMasterParams(state.masterVolume, state.reverbMix, state.delayMix);
-    this.setSpaceExtras(state.shimmerMix, state.stereoWidth, state.reverbFreeze);
+    this.setSpaceExtras(
+      state.shimmerMix,
+      state.stereoWidth,
+      state.reverbFreeze,
+      state.freezeRelease
+    );
     this.setCassetteParams(
       state.cassetteEnabled,
       state.cassetteAmount,
@@ -355,6 +362,21 @@ export class AmbientAudioEngine {
       state.cassetteAge
     );
     this.syncSequenceBuses(state.sequences);
+
+    // Keep live playback phase-locked when morphing adds/removes channels
+    if (this.isPlaying) {
+      const liveIds = new Set(state.sequences.map((s) => s.id));
+      for (const seq of state.sequences) {
+        if (seq.isPlaying && !this.sequenceStartBeats.has(seq.id)) {
+          this.sequenceStartBeats.set(seq.id, this.globalBeat);
+        }
+      }
+      for (const id of Array.from(this.sequenceStartBeats.keys())) {
+        if (!liveIds.has(id)) {
+          this.sequenceStartBeats.delete(id);
+        }
+      }
+    }
   }
 
   public setCassetteParams(
@@ -397,11 +419,11 @@ export class AmbientAudioEngine {
     input.gain.value = Math.max(0, Math.min(1.2, seq.volume));
 
     const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = -12;
-    limiter.knee.value = 12;
-    limiter.ratio.value = 4;
-    limiter.attack.value = 0.008;
-    limiter.release.value = 0.18;
+    limiter.threshold.value = -6;
+    limiter.knee.value = 18;
+    limiter.ratio.value = 2.5;
+    limiter.attack.value = 0.025;
+    limiter.release.value = 0.25;
 
     const chorus = createAnalogChorus(ctx);
     chorus.setAmount(seq.chorus, now);
@@ -537,16 +559,22 @@ export class AmbientAudioEngine {
     }
   }
 
-  public setSpaceExtras(shimmerMix: number, stereoWidth: number, reverbFreeze: boolean): void {
+  public setSpaceExtras(
+    shimmerMix: number,
+    stereoWidth: number,
+    reverbFreeze: boolean,
+    freezeRelease = 2.0
+  ): void {
     this.shimmerMix = Math.max(0, Math.min(1, shimmerMix));
     this.stereoWidth = Math.max(0, Math.min(1.5, stereoWidth));
     this.reverbFreeze = reverbFreeze;
+    this.freezeRelease = Math.max(0.4, Math.min(6.0, freezeRelease));
     if (this.ctx) {
       const now = this.ctx.currentTime;
       this.shimmer.setMix(this.shimmerMix, now);
-      this.shimmerFeedbackGain.gain.setTargetAtTime(this.shimmerMix * 0.28, now, 0.04);
+      this.shimmerFeedbackGain.gain.setTargetAtTime(this.shimmerMix * 0.18, now, 0.04);
       this.stereoWidthNode.setWidth(this.stereoWidth, now);
-      this.freezeTank.setFreeze(this.reverbFreeze, now);
+      this.freezeTank.setFreeze(this.reverbFreeze, now, this.freezeRelease);
     }
   }
 
@@ -721,7 +749,7 @@ export class AmbientAudioEngine {
       this.delayWetGain.gain.setTargetAtTime(val, time, slew);
     } else if (patch.target.param === 'shimmerMix') {
       this.shimmer.setMix(val, time);
-      this.shimmerFeedbackGain.gain.setTargetAtTime(val * 0.28, time, slew);
+      this.shimmerFeedbackGain.gain.setTargetAtTime(val * 0.18, time, slew);
     } else if (patch.target.param === 'stereoWidth') {
       this.stereoWidthNode.setWidth(val, time);
     }

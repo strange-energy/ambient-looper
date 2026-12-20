@@ -78,6 +78,7 @@ export class SculptorPanel {
   private driftPatches: DriftPatch[] = [];
   private driftEnabled = true;
   private stepButtons: HTMLButtonElement[] = [];
+  private beatGridEl: HTMLElement | null = null;
   private faderRefs: CapillaryFaderRef[] = [];
   private panWrapEl: HTMLElement | null = null;
   private panValEl: HTMLElement | null = null;
@@ -93,6 +94,7 @@ export class SculptorPanel {
   private fxTab: 'field' | 'evolve' = 'field';
   private eucPulseReadoutEl: HTMLElement | null = null;
   private eucCountEl: HTMLElement | null = null;
+  private autoMutateHintEl: HTMLElement | null = null;
   private evolveSummaryEl: HTMLElement | null = null;
   private evolveTabDotEl: HTMLElement | null = null;
 
@@ -202,10 +204,14 @@ export class SculptorPanel {
 
     const activeCount = countActivePulses(seq.steps);
     if (this.eucPulseReadoutEl) {
-      this.eucPulseReadoutEl.textContent = `E(${activeCount}, ${seq.length})`;
+      this.eucPulseReadoutEl.textContent = `${activeCount} of ${seq.length} beats`;
     }
     if (this.eucCountEl) {
       this.eucCountEl.textContent = `${activeCount} / ${seq.length}`;
+    }
+    if (this.autoMutateHintEl) {
+      this.autoMutateHintEl.textContent =
+        seq.evolveEvery === 0 ? 'OFF' : `EVERY ${seq.evolveEvery} LOOPS`;
     }
     if (this.evolveSummaryEl) {
       this.evolveSummaryEl.textContent = this.formatEvolveSummary(seq);
@@ -313,8 +319,32 @@ export class SculptorPanel {
     );
   }
 
+  public flashMutated(): void {
+    const grid = this.beatGridEl;
+    if (!grid) return;
+    grid.classList.remove('is-mutated');
+    void grid.offsetWidth;
+    grid.classList.add('is-mutated');
+  }
+
   private formatEvolveSummary(seq: Sequence): string {
-    return `${Math.round(seq.triggerProb * 100)}% HIT · TONE ${Math.round(seq.toneDrift * 100)}% · PAN ${Math.round(seq.panDrift * 100)}%`;
+    const parts: string[] = [];
+    if (seq.triggerProb < 0.99) {
+      parts.push(`${Math.round(seq.triggerProb * 100)}% play chance`);
+    }
+    if (seq.toneDrift > 0.01) {
+      parts.push(`Tone LFO ${Math.round(seq.toneDrift * 100)}%`);
+    }
+    if (seq.panDrift > 0.01) {
+      parts.push(`Pan LFO ${Math.round(seq.panDrift * 100)}%`);
+    }
+    if (seq.evolveEvery > 0) {
+      parts.push(`mutates every ${seq.evolveEvery} loops`);
+    }
+    if (parts.length === 0) {
+      return 'Lower Chance to skip beats · raise LFOs for motion';
+    }
+    return parts.join(' · ');
   }
 
   public setActivePitch(pitch: string | null): void {
@@ -845,6 +875,7 @@ export class SculptorPanel {
     const grid = document.createElement('div');
     grid.className = `seq-beats ${seq.length >= 16 ? 'is-dense' : ''}`;
     grid.style.setProperty('--beat-count', String(seq.length));
+    this.beatGridEl = grid;
     this.stepButtons = [];
 
     for (let i = 0; i < seq.length; i++) {
@@ -1064,21 +1095,21 @@ export class SculptorPanel {
 
       const evolveBank = document.createElement('div');
       evolveBank.className = 'capillary-bank is-evolve';
-      evolveBank.appendChild(
-        this.makeCapillaryFader('Prob', 'triggerProb', seq.triggerProb, 0, 1, (v) =>
-          this.callbacks.onUpdate(seq.id, { triggerProb: v })
-        )
+      const chanceFader = this.makeCapillaryFader('Chance', 'triggerProb', seq.triggerProb, 0, 1, (v) =>
+        this.callbacks.onUpdate(seq.id, { triggerProb: v })
       );
-      evolveBank.appendChild(
-        this.makeCapillaryFader('Tone LFO', 'toneDrift', seq.toneDrift, 0, 1, (v) =>
-          this.callbacks.onUpdate(seq.id, { toneDrift: v })
-        )
+      chanceFader.title = 'Chance each beat plays — lower values add breathing space';
+      evolveBank.appendChild(chanceFader);
+      const toneLfoFader = this.makeCapillaryFader('Tone LFO', 'toneDrift', seq.toneDrift, 0, 1, (v) =>
+        this.callbacks.onUpdate(seq.id, { toneDrift: v })
       );
-      evolveBank.appendChild(
-        this.makeCapillaryFader('Pan LFO', 'panDrift', seq.panDrift, 0, 1, (v) =>
-          this.callbacks.onUpdate(seq.id, { panDrift: v })
-        )
+      toneLfoFader.title = 'Slowly sweeps filter brightness back and forth';
+      evolveBank.appendChild(toneLfoFader);
+      const panLfoFader = this.makeCapillaryFader('Pan LFO', 'panDrift', seq.panDrift, 0, 1, (v) =>
+        this.callbacks.onUpdate(seq.id, { panDrift: v })
       );
+      panLfoFader.title = 'Slowly drifts sound left and right in stereo';
+      evolveBank.appendChild(panLfoFader);
 
       const summaryEl = document.createElement('div');
       summaryEl.className = 'evolve-summary';
@@ -1096,13 +1127,14 @@ export class SculptorPanel {
 
       const eucCard = document.createElement('div');
       eucCard.className = 'evolve-card';
+      eucCard.title = 'Evenly distributes active beats around the loop (Euclidean rhythm)';
       const eucHead = document.createElement('div');
       eucHead.className = 'block-label';
       const eucTitle = document.createElement('span');
-      eucTitle.textContent = 'EUCLIDEAN RHYTHM';
+      eucTitle.textContent = 'BEAT PATTERN';
       const eucReadout = document.createElement('span');
       eucReadout.className = 'block-hint';
-      eucReadout.textContent = `E(${activePulses}, ${seq.length})`;
+      eucReadout.textContent = `${activePulses} of ${seq.length} beats`;
       this.eucPulseReadoutEl = eucReadout;
       eucHead.appendChild(eucTitle);
       eucHead.appendChild(eucReadout);
@@ -1154,25 +1186,28 @@ export class SculptorPanel {
       rotLeftBtn.type = 'button';
       rotLeftBtn.className = 'euc-action-btn';
       rotLeftBtn.textContent = '↶';
-      rotLeftBtn.title = 'Rotate beats left';
-      rotLeftBtn.setAttribute('aria-label', 'Rotate beats left');
+      rotLeftBtn.title = 'Shift beats left';
+      rotLeftBtn.setAttribute('aria-label', 'Shift beats left');
       rotLeftBtn.addEventListener('click', () => this.callbacks.onRotateSteps(seq.id, -1));
 
       const rotRightBtn = document.createElement('button');
       rotRightBtn.type = 'button';
       rotRightBtn.className = 'euc-action-btn';
       rotRightBtn.textContent = '↷';
-      rotRightBtn.title = 'Rotate beats right';
-      rotRightBtn.setAttribute('aria-label', 'Rotate beats right');
+      rotRightBtn.title = 'Shift beats right';
+      rotRightBtn.setAttribute('aria-label', 'Shift beats right');
       rotRightBtn.addEventListener('click', () => this.callbacks.onRotateSteps(seq.id, 1));
 
       const mutateBtn = document.createElement('button');
       mutateBtn.type = 'button';
       mutateBtn.className = 'euc-action-btn is-mutate';
       mutateBtn.textContent = 'Mutate';
-      mutateBtn.title = 'Evolve Euclidean pattern now';
+      mutateBtn.title = 'Generate a new variation of the beat pattern now';
       mutateBtn.setAttribute('aria-label', 'Mutate pattern now');
-      mutateBtn.addEventListener('click', () => this.callbacks.onEvolveNow(seq.id));
+      mutateBtn.addEventListener('click', () => {
+        this.callbacks.onEvolveNow(seq.id);
+        this.flashMutated();
+      });
 
       eucControls.appendChild(eucStepper);
       eucControls.appendChild(rotLeftBtn);
@@ -1184,9 +1219,17 @@ export class SculptorPanel {
 
       const autoCard = document.createElement('div');
       autoCard.className = 'evolve-card';
+      autoCard.title = 'Automatically mutates the beat pattern every N loop cycles while playing';
       const autoHead = document.createElement('div');
       autoHead.className = 'block-label';
-      autoHead.innerHTML = `<span>AUTO-EVOLVE</span><span class="block-hint">${seq.evolveEvery === 0 ? 'OFF' : `EVERY ${seq.evolveEvery}C`}</span>`;
+      const autoTitle = document.createElement('span');
+      autoTitle.textContent = 'AUTO-MUTATE';
+      const autoHint = document.createElement('span');
+      autoHint.className = 'block-hint';
+      autoHint.textContent = seq.evolveEvery === 0 ? 'OFF' : `EVERY ${seq.evolveEvery} LOOPS`;
+      this.autoMutateHintEl = autoHint;
+      autoHead.appendChild(autoTitle);
+      autoHead.appendChild(autoHint);
 
       const evoPills = document.createElement('div');
       evoPills.className = 'evolve-pills';
@@ -1195,16 +1238,16 @@ export class SculptorPanel {
         const eBtn = document.createElement('button');
         eBtn.type = 'button';
         eBtn.className = `evolve-pill ${isCur ? 'is-active' : ''}`;
-        eBtn.textContent = rate === 0 ? 'OFF' : `${rate}C`;
+        eBtn.textContent = rate === 0 ? 'OFF' : `${rate}×`;
         eBtn.setAttribute('aria-pressed', isCur ? 'true' : 'false');
         eBtn.setAttribute(
           'aria-label',
-          rate === 0 ? 'Auto-evolve off' : `Auto-evolve every ${rate} cycles`
+          rate === 0 ? 'Auto-mutate off' : `Auto-mutate every ${rate} loops`
         );
         eBtn.title =
           rate === 0
             ? 'Keep fixed rhythm'
-            : `Gently morph rhythm every ${rate} loop cycles`;
+            : `Automatically mutates the beat pattern every ${rate} loop cycles while playing`;
         eBtn.addEventListener('click', () =>
           this.callbacks.onUpdate(seq.id, { evolveEvery: rate })
         );

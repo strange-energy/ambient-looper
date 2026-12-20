@@ -140,6 +140,7 @@ export interface AppState {
   shimmerMix: number;
   stereoWidth: number;
   reverbFreeze: boolean;
+  freezeRelease: number;
   activeSceneLabel: string;
   cassetteEnabled: boolean;
   cassetteAmount: number;

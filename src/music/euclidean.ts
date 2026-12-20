@@ -53,23 +53,35 @@ export function evolvePattern(steps: boolean[]): boolean[] {
   if (len <= 1) return [true];
 
   const active = countActivePulses(steps);
+  const differs = (candidate: boolean[]) => candidate.some((v, i) => v !== steps[i]);
 
-  // Half the time rotate an existing sparse/medium pattern by 1 step for organic drift
-  if (active >= 1 && active < len && Math.random() < 0.5) {
-    const dir = Math.random() < 0.5 ? 1 : -1;
-    return rotateSteps(steps, dir);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let candidate: boolean[];
+    if (active >= 1 && active < len && Math.random() < 0.5) {
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      candidate = rotateSteps(steps, dir);
+    } else {
+      const maxPulses = Math.max(2, Math.min(len, Math.ceil(len * 0.65)));
+      let nextPulses: number;
+      if (active <= 1) {
+        nextPulses = len >= 3 ? 2 : 1;
+      } else if (active >= maxPulses) {
+        nextPulses = Math.max(1, maxPulses - 1);
+      } else {
+        nextPulses = Math.max(1, Math.min(maxPulses, active + (Math.random() < 0.5 ? 1 : -1)));
+      }
+      const rot = len > 1 ? Math.floor(Math.random() * Math.min(4, len)) : 0;
+      candidate = generateEuclideanSteps(len, nextPulses, rot);
+    }
+    if (differs(candidate)) return candidate;
   }
 
-  const maxPulses = Math.max(2, Math.min(len, Math.ceil(len * 0.65)));
-  let nextPulses: number;
-  if (active <= 1) {
-    nextPulses = len >= 3 ? 2 : 1;
-  } else if (active >= maxPulses) {
-    nextPulses = Math.max(1, maxPulses - 1);
-  } else {
-    nextPulses = Math.max(1, Math.min(maxPulses, active + (Math.random() < 0.5 ? 1 : -1)));
-  }
+  // Guaranteed deterministic fallback so Mutate is never a no-op
+  const rotated = rotateSteps(steps, 1);
+  if (differs(rotated)) return rotated;
 
-  const rot = len > 1 ? Math.floor(Math.random() * Math.min(4, len)) : 0;
-  return generateEuclideanSteps(len, nextPulses, rot);
+  const toggled = [...steps];
+  const flipIdx = len >= 3 ? Math.floor(len / 2) : 1;
+  toggled[flipIdx] = !toggled[flipIdx];
+  return toggled;
 }

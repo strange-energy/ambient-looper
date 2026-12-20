@@ -531,8 +531,8 @@ export function triggerSynthVoice(
       const env = ctx.createGain();
       env.gain.value = 0;
       env.gain.setValueAtTime(0, time);
-      env.gain.linearRampToValueAtTime(0.74, time + 0.18);
-      env.gain.exponentialRampToValueAtTime(0.46, time + dur * 0.58);
+      env.gain.linearRampToValueAtTime(0.46, time + 0.18);
+      env.gain.exponentialRampToValueAtTime(0.3, time + dur * 0.58);
       env.gain.exponentialRampToValueAtTime(EPS, time + dur);
       env.gain.linearRampToValueAtTime(0, time + dur + 0.03);
 
@@ -558,15 +558,15 @@ export function triggerSynthVoice(
       octSine.type = 'sine';
       octSine.frequency.setValueAtTime(subFreq * 2, time);
       const octSineGain = ctx.createGain();
-      octSineGain.gain.value = 0.42;
+      octSineGain.gain.value = 0.36;
 
       // Subtle detuned analog octave companion (stays 100% in-key in every scale)
       const octTri = ctx.createOscillator();
       octTri.type = 'triangle';
       octTri.frequency.setValueAtTime(subFreq * 2, time);
-      octTri.detune.setValueAtTime(4, time);
+      octTri.detune.setValueAtTime(3, time);
       const octTriGain = ctx.createGain();
-      octTriGain.gain.value = 0.2 + bright * 0.14;
+      octTriGain.gain.value = 0.1 + bright * 0.1;
 
       subOsc.connect(subGain);
       octSine.connect(octSineGain);

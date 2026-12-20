@@ -642,160 +642,292 @@ export function createShimmerPitchShifter(ctx: AudioContext): ShimmerNode {
 export interface FreezeTankNode {
   input: GainNode;
   output: GainNode;
-  setFreeze: (frozen: boolean, now: number) => void;
+  setFreeze: (frozen: boolean, now: number, releaseSec?: number) => void;
   destroy: () => void;
 }
 
+const freezeWorkletContexts = new WeakSet<AudioContext>();
+const freezeWorkletLoading = new WeakMap<AudioContext, Promise<void>>();
+
+const FREEZE_WORKLET_CODE = `
+class AetherFreezeProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.bufLen = Math.max(4096, Math.round(sampleRate * 1.2));
+    this.halfLen = this.bufLen >> 1;
+    this.ringL = new Float32Array(this.bufLen);
+    this.ringR = new Float32Array(this.bufLen);
+    this.freezeL = new Float32Array(this.bufLen);
+    this.freezeR = new Float32Array(this.bufLen);
+    this.writePos = 0;
+    this.posA = 0;
+    this.hasSnapshot = false;
+
+    this.port.onmessage = (e) => {
+      if (e.data && e.data.type === 'capture') {
+        const len = this.bufLen;
+        const wp = this.writePos;
+        for (let i = 0; i < len; i++) {
+          const idx = (wp + i) % len;
+          this.freezeL[i] = this.ringL[idx];
+          this.freezeR[i] = this.ringR[idx];
+        }
+        this.posA = 0;
+        this.hasSnapshot = true;
+      }
+    };
+  }
+
+  process(inputs, outputs) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!output || output.length === 0) return true;
+    const outL = output[0];
+    const outR = output.length > 1 ? output[1] : null;
+    const inL = input && input.length > 0 ? input[0] : null;
+    const inR = input && input.length > 1 ? input[1] : inL;
+
+    const len = this.bufLen;
+    const half = this.halfLen;
+    const piOverLen = Math.PI / len;
+
+    for (let i = 0; i < outL.length; i++) {
+      // Continuously capture incoming diffused audio into rolling ring buffer
+      const sL = inL ? inL[i] : 0;
+      const sR = inR ? inR[i] : 0;
+      this.ringL[this.writePos] = sL;
+      this.ringR[this.writePos] = sR;
+      this.writePos = this.writePos + 1;
+      if (this.writePos >= len) this.writePos = 0;
+
+      if (this.hasSnapshot) {
+        const pA = this.posA;
+        let pB = pA + half;
+        if (pB >= len) pB -= len;
+        const wA = Math.sin(pA * piOverLen);
+        const wB = Math.sin(pB * piOverLen);
+        const vL = this.freezeL[pA] * wA + this.freezeL[pB] * wB;
+        const vR = this.freezeR[pA] * wA + this.freezeR[pB] * wB;
+        outL[i] = vL * 0.72;
+        if (outR) outR[i] = vR * 0.72;
+        this.posA = pA + 1;
+        if (this.posA >= len) this.posA = 0;
+      } else {
+        outL[i] = 0;
+        if (outR) outR[i] = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('aether-freeze-processor', AetherFreezeProcessor);
+`;
+
+function ensureFreezeWorklet(ctx: AudioContext): Promise<void> {
+  if (freezeWorkletContexts.has(ctx)) return Promise.resolve();
+  const existing = freezeWorkletLoading.get(ctx);
+  if (existing) return existing;
+  const blob = new Blob([FREEZE_WORKLET_CODE], { type: 'application/javascript' });
+  const url = URL.createObjectURL(blob);
+  const promise = ctx.audioWorklet
+    .addModule(url)
+    .then(() => {
+      freezeWorkletContexts.add(ctx);
+    })
+    .finally(() => {
+      URL.revokeObjectURL(url);
+      freezeWorkletLoading.delete(ctx);
+    });
+  freezeWorkletLoading.set(ctx, promise);
+  return promise;
+}
+
 /**
- * 4-line LFO-modulated prime-delay Feedback Delay Network (FDN) using an
- * orthonormal Householder feedback matrix and soft tanh ceiling for smooth,
- * endless ambient reverb freeze without metallic ringing or runaway gain.
+ * Zero-feedback dual-head rolling stereo buffer freeze.
+ * Continuously records diffused reverb audio into a 1.2s stereo ring buffer.
+ * On Freeze ON (false -> true edge only), snapshots the buffer and loops it
+ * seamlessly using two 50%-offset equal-power half-sine playback heads.
+ * Because there is NO feedback path, comb-filtering and runaway distortion
+ * are mathematically impossible.
  */
 export function createFreezeTank(ctx: AudioContext): FreezeTankNode {
   const input = ctx.createGain();
   const output = ctx.createGain();
 
-  const inputGate = ctx.createGain();
-  inputGate.gain.value = 1;
+  const outHPF = ctx.createBiquadFilter();
+  outHPF.type = 'highpass';
+  outHPF.frequency.value = 130;
+  outHPF.Q.value = 0.6;
 
-  const tankHPF = ctx.createBiquadFilter();
-  tankHPF.type = 'highpass';
-  tankHPF.frequency.value = 45;
-  tankHPF.Q.value = 0.6;
+  const outLPF = ctx.createBiquadFilter();
+  outLPF.type = 'lowpass';
+  outLPF.frequency.value = 3600;
+  outLPF.Q.value = 0.55;
 
-  // Soft ceiling waveshaper so sustained loops stay silky and bounded
-  const satCurve = new Float32Array(1024);
-  for (let i = 0; i < satCurve.length; i++) {
-    const x = (i / (satCurve.length - 1)) * 2 - 1;
-    satCurve[i] = Math.tanh(x * 1.15) / Math.tanh(1.15);
-  }
+  // Gentle breathing amplitude modulation (±7% at 0.11 Hz)
+  const breathGain = ctx.createGain();
+  breathGain.gain.value = 0.96;
+  const breathLfo = ctx.createOscillator();
+  breathLfo.type = 'sine';
+  breathLfo.frequency.value = 0.11;
+  const breathDepth = ctx.createGain();
+  breathDepth.gain.value = 0.068;
+  breathLfo.connect(breathDepth);
+  breathDepth.connect(breathGain.gain);
+  breathLfo.start();
 
-  const delayTimes = [0.047, 0.061, 0.079, 0.097];
-  const lfoFreqs = [0.15, 0.19, 0.23, 0.27];
-
-  const sumGain = ctx.createGain();
-  sumGain.gain.value = -0.5; // Householder factor: H = I - 0.5 * 1*1^T
-
-  const merger = ctx.createChannelMerger(2);
   const wetGain = ctx.createGain();
   wetGain.gain.value = 0;
 
-  const delays: DelayNode[] = [];
-  const lpfs: BiquadFilterNode[] = [];
-  const shapers: WaveShaperNode[] = [];
-  const fbGains: GainNode[] = [];
-  const lfos: OscillatorNode[] = [];
-  const lfoDepths: GainNode[] = [];
-  const lineInputs: GainNode[] = [];
-
-  for (let i = 0; i < 4; i++) {
-    const lineIn = ctx.createGain();
-    lineIn.gain.value = 1;
-
-    const fb = ctx.createGain();
-    fb.gain.value = 0.42;
-
-    const delay = ctx.createDelay(0.2);
-    delay.delayTime.value = delayTimes[i];
-
-    const lfo = ctx.createOscillator();
-    lfo.type = 'sine';
-    lfo.frequency.value = lfoFreqs[i];
-    const lfoDepth = ctx.createGain();
-    lfoDepth.gain.value = 0.0012;
-    lfo.connect(lfoDepth);
-    lfoDepth.connect(delay.delayTime);
-    lfo.start();
-
-    const lpf = ctx.createBiquadFilter();
-    lpf.type = 'lowpass';
-    lpf.frequency.value = 5400;
-    lpf.Q.value = 0.6;
-
-    const shaper = ctx.createWaveShaper();
-    shaper.curve = satCurve;
-
-    lineIn.connect(fb);
-    fb.connect(delay);
-    delay.connect(lpf);
-    lpf.connect(shaper);
-
-    // Direct self-branch of Householder matrix (I)
-    shaper.connect(lineIn);
-    // Shared sum branch (-0.5 * sum)
-    shaper.connect(sumGain);
-
-    // Feed tank input into each delay line with slight level scaling
-    tankHPF.connect(delay);
-
-    // Stereo dispersion output: even lines L, odd lines R
-    shaper.connect(merger, 0, i % 2);
-
-    lineInputs.push(lineIn);
-    fbGains.push(fb);
-    delays.push(delay);
-    lpfs.push(lpf);
-    shapers.push(shaper);
-    lfos.push(lfo);
-    lfoDepths.push(lfoDepth);
-  }
-
-  for (const lineIn of lineInputs) {
-    sumGain.connect(lineIn);
-  }
-
-  input.connect(inputGate);
-  inputGate.connect(tankHPF);
-  merger.connect(wetGain);
+  outHPF.connect(outLPF);
+  outLPF.connect(breathGain);
+  breathGain.connect(wetGain);
   wetGain.connect(output);
 
-  const setFreeze = (frozen: boolean, now: number) => {
+  let isFrozen = false;
+  let pendingCapture = false;
+  let destroyed = false;
+  let workletNode: AudioWorkletNode | null = null;
+  let scriptNode: ScriptProcessorNode | null = null;
+  let triggerScriptCapture: (() => void) | null = null;
+
+  const setupScriptFallback = () => {
+    if (destroyed || workletNode || scriptNode) return;
+    const bufLen = Math.max(4096, Math.round(ctx.sampleRate * 1.2));
+    const halfLen = bufLen >> 1;
+    const ringL = new Float32Array(bufLen);
+    const ringR = new Float32Array(bufLen);
+    const freezeL = new Float32Array(bufLen);
+    const freezeR = new Float32Array(bufLen);
+    let writePos = 0;
+    let posA = 0;
+    let hasSnapshot = false;
+    const piOverLen = Math.PI / bufLen;
+
+    triggerScriptCapture = () => {
+      for (let i = 0; i < bufLen; i++) {
+        const idx = (writePos + i) % bufLen;
+        freezeL[i] = ringL[idx];
+        freezeR[i] = ringR[idx];
+      }
+      posA = 0;
+      hasSnapshot = true;
+    };
+
+    const sp = ctx.createScriptProcessor(2048, 2, 2);
+    sp.onaudioprocess = (ev) => {
+      const inL = ev.inputBuffer.getChannelData(0);
+      const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
+      const outL = ev.outputBuffer.getChannelData(0);
+      const outR = ev.outputBuffer.getChannelData(1);
+
+      for (let i = 0; i < outL.length; i++) {
+        ringL[writePos] = inL[i];
+        ringR[writePos] = inR[i];
+        writePos = writePos + 1;
+        if (writePos >= bufLen) writePos = 0;
+
+        if (hasSnapshot) {
+          const pA = posA;
+          let pB = pA + halfLen;
+          if (pB >= bufLen) pB -= bufLen;
+          const wA = Math.sin(pA * piOverLen);
+          const wB = Math.sin(pB * piOverLen);
+          outL[i] = (freezeL[pA] * wA + freezeL[pB] * wB) * 0.72;
+          outR[i] = (freezeR[pA] * wA + freezeR[pB] * wB) * 0.72;
+          posA = pA + 1;
+          if (posA >= bufLen) posA = 0;
+        } else {
+          outL[i] = 0;
+          outR[i] = 0;
+        }
+      }
+    };
+
+    input.connect(sp);
+    sp.connect(outHPF);
+    scriptNode = sp;
+    if (pendingCapture && isFrozen) {
+      pendingCapture = false;
+      triggerScriptCapture();
+    }
+  };
+
+  if (typeof ctx.audioWorklet !== 'undefined' && typeof AudioWorkletNode !== 'undefined') {
+    ensureFreezeWorklet(ctx)
+      .then(() => {
+        if (destroyed) return;
+        const node = new AudioWorkletNode(ctx, 'aether-freeze-processor', {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 2,
+          outputChannelCount: [2],
+        });
+        input.connect(node);
+        node.connect(outHPF);
+        workletNode = node;
+        if (pendingCapture && isFrozen) {
+          pendingCapture = false;
+          node.port.postMessage({ type: 'capture' });
+        }
+      })
+      .catch(() => {
+        setupScriptFallback();
+      });
+  } else {
+    setupScriptFallback();
+  }
+
+  const setFreeze = (frozen: boolean, now: number, releaseSec = 2.0) => {
+    const wasFrozen = isFrozen;
+    isFrozen = frozen;
+
     if (frozen) {
-      inputGate.gain.setTargetAtTime(0, now, 0.025);
-      for (const fb of fbGains) {
-        fb.gain.setTargetAtTime(0.985, now, 0.03);
+      // Only capture a new snapshot on the false -> true edge so tweaking sliders never overwrites the held chord
+      if (!wasFrozen) {
+        if (workletNode) {
+          workletNode.port.postMessage({ type: 'capture' });
+        } else if (triggerScriptCapture) {
+          triggerScriptCapture();
+        } else {
+          pendingCapture = true;
+        }
       }
-      wetGain.gain.setTargetAtTime(0.82, now, 0.06);
+      wetGain.gain.setTargetAtTime(0.62, now, 0.22);
     } else {
-      inputGate.gain.setTargetAtTime(1, now, 0.06);
-      for (const fb of fbGains) {
-        fb.gain.setTargetAtTime(0.42, now, 0.08);
-      }
-      wetGain.gain.setTargetAtTime(0, now, 0.15);
+      pendingCapture = false;
+      const rel = Math.max(0.4, Math.min(6.0, releaseSec));
+      wetGain.gain.setTargetAtTime(0, now, rel / 3.0);
     }
   };
 
   const destroy = () => {
-    for (const lfo of lfos) {
-      try {
-        lfo.stop();
-      } catch {
-        // ignore
-      }
+    destroyed = true;
+    try {
+      breathLfo.stop();
+    } catch {
+      // ignore
     }
-    const allNodes: AudioNode[] = [
+    for (const n of [
       input,
       output,
-      inputGate,
-      tankHPF,
-      sumGain,
-      merger,
+      outHPF,
+      outLPF,
+      breathGain,
+      breathLfo,
+      breathDepth,
       wetGain,
-      ...lineInputs,
-      ...fbGains,
-      ...delays,
-      ...lpfs,
-      ...shapers,
-      ...lfos,
-      ...lfoDepths,
-    ];
-    for (const n of allNodes) {
+      workletNode,
+      scriptNode,
+    ]) {
       try {
-        n.disconnect();
+        n?.disconnect();
       } catch {
         // ignore
       }
     }
+    workletNode = null;
+    scriptNode = null;
   };
 
   return { input, output, setFreeze, destroy };
@@ -809,97 +941,67 @@ export interface StereoWidthNode {
 }
 
 /**
- * Sub-safe stereo width processor:
- * Keeps frequencies below 120 Hz mono-centered while applying Mid/Side width
- * scaling (0 = mono, 1 = neutral, 1.5 = wide ethereal halo) above 120 Hz.
+ * Phase-transparent, sub-safe stereo width processor:
+ * Passes the full stereo signal straight through (gain = 1, zero phase shift)
+ * and injects only the Mid/Side delta `(width - 1) * Side` high-passed above
+ * 120 Hz. At neutral width = 1.0 this is bit-exact unity transparency with
+ * zero crossover bump or bass distortion.
  */
 export function createStereoWidth(ctx: AudioContext): StereoWidthNode {
   const input = ctx.createGain();
   const output = ctx.createGain();
 
-  // Low branch: mono-summed below 120 Hz
-  const lowLPF = ctx.createBiquadFilter();
-  lowLPF.type = 'lowpass';
-  lowLPF.frequency.value = 120;
-  lowLPF.Q.value = 0.7071;
-  const lowSplit = ctx.createChannelSplitter(2);
-  const lowMono = ctx.createGain();
-  lowMono.gain.value = 0.5;
-  const lowMerge = ctx.createChannelMerger(2);
+  // Direct dry stereo path (zero phase shift, zero bass coloration)
+  input.connect(output);
 
-  input.connect(lowLPF);
-  lowLPF.connect(lowSplit);
-  lowSplit.connect(lowMono, 0);
-  lowSplit.connect(lowMono, 1);
-  lowMono.connect(lowMerge, 0, 0);
-  lowMono.connect(lowMerge, 0, 1);
-  lowMerge.connect(output);
-
-  // High branch: Mid/Side width matrix above 120 Hz (inverted polarity for flat 2nd-order Butterworth sum)
-  const highHPF = ctx.createBiquadFilter();
-  highHPF.type = 'highpass';
-  highHPF.frequency.value = 120;
-  highHPF.Q.value = 0.7071;
-  const highSplit = ctx.createChannelSplitter(2);
-
-  const midSum = ctx.createGain();
-  midSum.gain.value = -0.5; // -M = -0.5*(L+R)
-
-  const sideInvR = ctx.createGain();
-  sideInvR.gain.value = -1;
+  // Side delta branch: S = 0.5 * (L - R) -> HPF 120 Hz -> (+delta on L, -delta on R)
+  const splitter = ctx.createChannelSplitter(2);
+  const invR = ctx.createGain();
+  invR.gain.value = -1;
   const sideSum = ctx.createGain();
-  sideSum.gain.value = -0.5; // -S = -0.5*(L-R)
+  sideSum.gain.value = 0.5;
 
-  const sideWidthL = ctx.createGain();
-  sideWidthL.gain.value = 1;
-  const sideWidthR = ctx.createGain();
-  sideWidthR.gain.value = -1;
+  const sideHPF = ctx.createBiquadFilter();
+  sideHPF.type = 'highpass';
+  sideHPF.frequency.value = 120;
+  sideHPF.Q.value = 0.7071;
 
-  const highMerge = ctx.createChannelMerger(2);
+  const deltaL = ctx.createGain();
+  deltaL.gain.value = 0;
+  const deltaR = ctx.createGain();
+  deltaR.gain.value = 0;
 
-  input.connect(highHPF);
-  highHPF.connect(highSplit);
+  const merger = ctx.createChannelMerger(2);
 
-  highSplit.connect(midSum, 0);
-  highSplit.connect(midSum, 1);
-
-  highSplit.connect(sideSum, 0);
-  highSplit.connect(sideInvR, 1);
-  sideInvR.connect(sideSum);
-
-  sideSum.connect(sideWidthL);
-  sideSum.connect(sideWidthR);
-
-  // L_out = -M - w*S, R_out = -M + w*S
-  midSum.connect(highMerge, 0, 0);
-  midSum.connect(highMerge, 0, 1);
-  sideWidthL.connect(highMerge, 0, 0);
-  sideWidthR.connect(highMerge, 0, 1);
-
-  highMerge.connect(output);
+  input.connect(splitter);
+  splitter.connect(sideSum, 0);
+  splitter.connect(invR, 1);
+  invR.connect(sideSum);
+  sideSum.connect(sideHPF);
+  sideHPF.connect(deltaL);
+  sideHPF.connect(deltaR);
+  deltaL.connect(merger, 0, 0);
+  deltaR.connect(merger, 0, 1);
+  merger.connect(output);
 
   const setWidth = (width: number, now: number) => {
     const w = Math.max(0, Math.min(1.5, width));
-    sideWidthL.gain.setTargetAtTime(w, now, 0.03);
-    sideWidthR.gain.setTargetAtTime(-w, now, 0.03);
+    const delta = w - 1;
+    deltaL.gain.setTargetAtTime(delta, now, 0.03);
+    deltaR.gain.setTargetAtTime(-delta, now, 0.03);
   };
 
   const destroy = () => {
     for (const n of [
       input,
       output,
-      lowLPF,
-      lowSplit,
-      lowMono,
-      lowMerge,
-      highHPF,
-      highSplit,
-      midSum,
-      sideInvR,
+      splitter,
+      invR,
       sideSum,
-      sideWidthL,
-      sideWidthR,
-      highMerge,
+      sideHPF,
+      deltaL,
+      deltaR,
+      merger,
     ]) {
       try {
         n.disconnect();

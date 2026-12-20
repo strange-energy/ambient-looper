@@ -26,6 +26,10 @@ export class ScenePopover {
   private factoryGrid!: HTMLElement;
   private userList!: HTMLElement;
   private morphSelect!: HTMLSelectElement;
+  private morphFromLabelEl!: HTMLElement;
+  private morphEndpointAEl!: HTMLElement;
+  private morphEndpointBEl!: HTMLElement;
+  private morphStatusEl!: HTMLElement;
   private morphSlider!: HTMLInputElement;
   private morphValEl!: HTMLElement;
   private morphCancelBtn!: HTMLButtonElement;
@@ -38,6 +42,7 @@ export class ScenePopover {
   private selectedMorphTarget = '';
   private isAutoMorphing = false;
   private morphProgress = 0;
+  private lastListSignature = '';
 
   constructor(el: HTMLElement, callbacks: ScenePopoverCallbacks) {
     this.el = el;
@@ -158,26 +163,62 @@ export class ScenePopover {
     this.userList.className = 'scene-user-list';
     this.el.appendChild(this.userList);
 
-    // Morph A <-> B Section
+    // Morph A -> B Section
     const morphWrap = document.createElement('div');
     morphWrap.className = 'scene-morph-box';
 
     const morphHead = document.createElement('div');
     morphHead.className = 'scene-section-head';
-    morphHead.innerHTML = `<span class="scene-section-label">MORPH A ↔ B</span>`;
+    morphHead.innerHTML = `<span class="scene-section-label">MORPH SCENE (A → B)</span>`;
     this.morphValEl = document.createElement('span');
     this.morphValEl.className = 'space-val';
     this.morphValEl.textContent = '0%';
     morphHead.appendChild(this.morphValEl);
     morphWrap.appendChild(morphHead);
 
+    const morphDesc = document.createElement('div');
+    morphDesc.className = 'scene-morph-desc';
+    morphDesc.textContent = 'Smoothly blend live from your current scene into another.';
+    morphWrap.appendChild(morphDesc);
+
+    const morphPair = document.createElement('div');
+    morphPair.className = 'scene-morph-pair';
+
+    const fromBox = document.createElement('div');
+    fromBox.className = 'scene-morph-from';
+    const fromTag = document.createElement('span');
+    fromTag.className = 'scene-morph-tag';
+    fromTag.textContent = 'A (NOW)';
+    this.morphFromLabelEl = document.createElement('span');
+    this.morphFromLabelEl.className = 'scene-morph-from-name';
+    this.morphFromLabelEl.textContent = 'Current';
+    fromBox.appendChild(fromTag);
+    fromBox.appendChild(this.morphFromLabelEl);
+
+    const arrow = document.createElement('span');
+    arrow.className = 'scene-morph-arrow';
+    arrow.textContent = '→';
+    arrow.setAttribute('aria-hidden', 'true');
+
+    const toBox = document.createElement('div');
+    toBox.className = 'scene-morph-to';
+    const toTag = document.createElement('span');
+    toTag.className = 'scene-morph-tag is-b';
+    toTag.textContent = 'B (TARGET)';
     this.morphSelect = document.createElement('select');
     this.morphSelect.className = 'scene-morph-select';
-    this.morphSelect.setAttribute('aria-label', 'Target scene to morph into');
+    this.morphSelect.setAttribute('aria-label', 'Target scene B to morph into');
     this.morphSelect.addEventListener('change', () => {
       this.selectedMorphTarget = this.morphSelect.value;
+      this.updateMorphEndpoints();
     });
-    morphWrap.appendChild(this.morphSelect);
+    toBox.appendChild(toTag);
+    toBox.appendChild(this.morphSelect);
+
+    morphPair.appendChild(fromBox);
+    morphPair.appendChild(arrow);
+    morphPair.appendChild(toBox);
+    morphWrap.appendChild(morphPair);
 
     this.morphSlider = document.createElement('input');
     this.morphSlider.type = 'range';
@@ -186,13 +227,12 @@ export class ScenePopover {
     this.morphSlider.max = '1';
     this.morphSlider.step = '0.005';
     this.morphSlider.value = '0';
-    this.morphSlider.setAttribute('aria-label', 'Scene morph amount');
+    this.morphSlider.setAttribute('aria-label', 'Scene morph amount from A to B');
     this.morphSlider.addEventListener('input', () => {
       const target = this.morphSelect.value;
       if (!target) return;
       const t = parseFloat(this.morphSlider.value);
-      this.morphProgress = t;
-      this.morphValEl.textContent = `${Math.round(t * 100)}%`;
+      this.setMorphState(t, false);
       this.cb.onMorphInput(target, t);
     });
     this.morphSlider.addEventListener('change', () => {
@@ -202,6 +242,22 @@ export class ScenePopover {
       this.cb.onMorphCommit(target, t);
     });
     morphWrap.appendChild(this.morphSlider);
+
+    const endpointsRow = document.createElement('div');
+    endpointsRow.className = 'scene-morph-endpoints';
+    this.morphEndpointAEl = document.createElement('span');
+    this.morphEndpointAEl.className = 'scene-endpoint';
+    this.morphEndpointAEl.textContent = 'A · Current';
+    this.morphStatusEl = document.createElement('span');
+    this.morphStatusEl.className = 'scene-endpoint-status';
+    this.morphStatusEl.textContent = 'Drag or press Auto';
+    this.morphEndpointBEl = document.createElement('span');
+    this.morphEndpointBEl.className = 'scene-endpoint is-b';
+    this.morphEndpointBEl.textContent = 'B · Target';
+    endpointsRow.appendChild(this.morphEndpointAEl);
+    endpointsRow.appendChild(this.morphStatusEl);
+    endpointsRow.appendChild(this.morphEndpointBEl);
+    morphWrap.appendChild(endpointsRow);
 
     const autoRow = document.createElement('div');
     autoRow.className = 'scene-morph-auto';
@@ -216,6 +272,7 @@ export class ScenePopover {
       btn.type = 'button';
       btn.className = 'scene-dur-btn';
       btn.textContent = `${dur}s`;
+      btn.title = `Auto-morph from A to B over ${dur} seconds (auto-starts playback)`;
       btn.addEventListener('click', () => {
         const target = this.morphSelect.value;
         if (!target) return;
@@ -237,11 +294,39 @@ export class ScenePopover {
     this.el.appendChild(morphWrap);
   }
 
+  private getSelectedTargetLabel(): string {
+    const opt = this.morphSelect.selectedOptions?.[0];
+    return opt?.textContent?.trim() || 'Target';
+  }
+
+  private updateMorphEndpoints(): void {
+    const aName = this.activeSceneLabel || 'Current';
+    const bName = this.getSelectedTargetLabel();
+    this.morphFromLabelEl.textContent = aName;
+    this.morphFromLabelEl.title = aName;
+    this.morphEndpointAEl.textContent = `A · ${aName}`;
+    this.morphEndpointAEl.title = aName;
+    this.morphEndpointBEl.textContent = `B · ${bName}`;
+    this.morphEndpointBEl.title = bName;
+  }
+
   public setMorphState(progress: number, isAuto: boolean): void {
     this.morphProgress = Math.max(0, Math.min(1, progress));
     this.isAutoMorphing = isAuto;
     this.morphSlider.value = String(this.morphProgress);
-    this.morphValEl.textContent = `${Math.round(this.morphProgress * 100)}%`;
+    const pct = Math.round(this.morphProgress * 100);
+    this.morphValEl.textContent = `${pct}%`;
+    if (this.morphStatusEl) {
+      if (pct <= 0) {
+        this.morphStatusEl.textContent = 'Drag or Auto';
+      } else if (pct < 50) {
+        this.morphStatusEl.textContent = 'Blending →';
+      } else if (pct < 100) {
+        this.morphStatusEl.textContent = 'Switched to B';
+      } else {
+        this.morphStatusEl.textContent = 'At B';
+      }
+    }
     this.morphCancelBtn.hidden = !isAuto;
     for (const btn of this.autoMorphBtns) {
       btn.disabled = isAuto;
@@ -257,6 +342,16 @@ export class ScenePopover {
     this.activeSceneLabel = activeSceneLabel;
     this.userScenes = userScenes;
     this.setMorphState(morphProgress, isAutoMorphing);
+
+    // Avoid tearing down DOM / <select> at 60fps during live Auto-Morph
+    const sig = `${activeSceneLabel}::${this.editingId ?? ''}::${userScenes
+      .map((s) => `${s.id}:${s.name}`)
+      .join('|')}`;
+    if (sig === this.lastListSignature) {
+      this.updateMorphEndpoints();
+      return;
+    }
+    this.lastListSignature = sig;
 
     // Factory pills
     this.factoryGrid.innerHTML = '';
@@ -411,5 +506,6 @@ export class ScenePopover {
       this.morphSelect.value = `preset:${alt.id}`;
       this.selectedMorphTarget = this.morphSelect.value;
     }
+    this.updateMorphEndpoints();
   }
 }

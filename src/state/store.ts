@@ -236,6 +236,7 @@ function createInitialState(): AppState {
     shimmerMix: 0,
     stereoWidth: 1,
     reverbFreeze: false,
+    freezeRelease: 2.0,
     activeSceneLabel: fallback.label,
     cassetteEnabled: false,
     cassetteAmount: 0.52,
@@ -387,6 +388,10 @@ function createInitialState(): AppState {
           ? Math.max(0, Math.min(1.5, parsed.stereoWidth))
           : 1,
       reverbFreeze: false,
+      freezeRelease:
+        typeof parsed.freezeRelease === 'number' && Number.isFinite(parsed.freezeRelease)
+          ? Math.max(0.4, Math.min(6.0, parsed.freezeRelease))
+          : 2.0,
       activeSceneLabel:
         typeof parsed.activeSceneLabel === 'string' && parsed.activeSceneLabel.trim()
           ? parsed.activeSceneLabel.trim()
@@ -713,6 +718,7 @@ export class Store {
         | 'shimmerMix'
         | 'stereoWidth'
         | 'reverbFreeze'
+        | 'freezeRelease'
         | 'cassetteEnabled'
         | 'cassetteAmount'
         | 'cassetteTone'
@@ -1298,6 +1304,7 @@ export class Store {
       shimmerMix: 0,
       stereoWidth: 1,
       reverbFreeze: false,
+      freezeRelease: this.state.freezeRelease,
       activeSceneLabel: preset.label,
       driftEnabled: preset.driftEnabled ?? true,
       driftPatches: cloneDriftPatches(preset.driftPatches ?? []),
@@ -1427,6 +1434,7 @@ export class Store {
       shimmerMix: snapshot.shimmerMix,
       stereoWidth: snapshot.stereoWidth,
       reverbFreeze: false,
+      freezeRelease: this.state.freezeRelease,
       activeSceneLabel: label,
       cassetteEnabled: snapshot.cassetteEnabled,
       cassetteAmount: snapshot.cassetteAmount,

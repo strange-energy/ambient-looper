@@ -85,6 +85,7 @@ export class AmbientApp {
   private scenePopover!: ScenePopover;
   private sceneBtn!: HTMLButtonElement;
   private sceneBtnLabel!: HTMLElement;
+  private sceneMorphBadge!: HTMLElement;
   private orbitStatusEl!: HTMLElement;
   private morphSource: SceneSnapshot | null = null;
   private morphTargetSnap: SceneSnapshot | null = null;
@@ -101,6 +102,8 @@ export class AmbientApp {
   private spaceFreezeLed!: HTMLElement;
   private spaceSleepBadge!: HTMLElement;
   private freezeBtn!: HTMLButtonElement;
+  private freezeReleaseSlider!: HTMLInputElement;
+  private freezeReleaseValEl!: HTMLElement;
   private sleepButtons: Array<{ mins: number; btn: HTMLButtonElement }> = [];
   private zenBtn!: HTMLButtonElement;
   private zenDock!: HTMLElement;
@@ -156,7 +159,12 @@ export class AmbientApp {
     this.root = root;
     this.store = new Store();
     this.engine = new AmbientAudioEngine();
-    this.engine.setOnCycleEvolve((seqId) => this.store.evolveSequenceSteps(seqId, false));
+    this.engine.setOnCycleEvolve((seqId) => {
+      this.store.evolveSequenceSteps(seqId, false);
+      if (seqId === this.selectedSequenceId) {
+        this.sculptorPanel.flashMutated();
+      }
+    });
     this.engine.setOnOrganicLoadingChange((loading) => {
       this.organicLoading = loading;
       this.biospherePanel.sync(this.store.getState().organic, loading);
@@ -228,6 +236,7 @@ export class AmbientApp {
               <button type="button" class="ghost-btn scene-btn" id="scene-btn" title="Scenes & Smooth Morphing" aria-expanded="false">
                 ${icons.scenes}
                 <span class="scene-btn-label" id="scene-btn-label">Glass Horizon</span>
+                <span class="scene-morph-badge" id="scene-morph-badge" hidden>0%</span>
               </button>
               <div class="scene-popover" id="scene-popover" hidden></div>
             </div>
@@ -325,6 +334,7 @@ export class AmbientApp {
     this.scenePopoverEl = this.root.querySelector('#scene-popover')!;
     this.sceneBtn = this.root.querySelector('#scene-btn')!;
     this.sceneBtnLabel = this.root.querySelector('#scene-btn-label')!;
+    this.sceneMorphBadge = this.root.querySelector('#scene-morph-badge')!;
     this.orbitStatusEl = this.root.querySelector('#orbit-status')!;
     this.leftConsoleEl = this.root.querySelector('#left-console')!;
     this.spacePopover = this.root.querySelector('#space-popover')!;
@@ -877,6 +887,36 @@ export class AmbientApp {
     });
     this.spacePopover.appendChild(this.freezeBtn);
 
+    // Freeze Release decay slider (0.4s - 6.0s)
+    const freezeRelRow = document.createElement('label');
+    freezeRelRow.className = 'space-row';
+    freezeRelRow.title = 'Reverb Freeze fade-out release time';
+    const freezeRelHead = document.createElement('div');
+    freezeRelHead.className = 'space-row-head';
+    const freezeRelTitle = document.createElement('span');
+    freezeRelTitle.textContent = 'Freeze Release';
+    this.freezeReleaseValEl = document.createElement('span');
+    this.freezeReleaseValEl.className = 'space-val';
+    this.freezeReleaseValEl.textContent = `${state.freezeRelease.toFixed(1)}s`;
+    freezeRelHead.appendChild(freezeRelTitle);
+    freezeRelHead.appendChild(this.freezeReleaseValEl);
+    this.freezeReleaseSlider = document.createElement('input');
+    this.freezeReleaseSlider.type = 'range';
+    this.freezeReleaseSlider.id = 'freeze-release-slider';
+    this.freezeReleaseSlider.className = 'mini-slider';
+    this.freezeReleaseSlider.min = '0.4';
+    this.freezeReleaseSlider.max = '6.0';
+    this.freezeReleaseSlider.step = '0.1';
+    this.freezeReleaseSlider.value = String(state.freezeRelease);
+    this.freezeReleaseSlider.addEventListener('input', () => {
+      const v = Math.round(parseFloat(this.freezeReleaseSlider.value) * 10) / 10;
+      this.freezeReleaseValEl.textContent = `${v.toFixed(1)}s`;
+      this.store.setMasterParams({ freezeRelease: v });
+    });
+    freezeRelRow.appendChild(freezeRelHead);
+    freezeRelRow.appendChild(this.freezeReleaseSlider);
+    this.spacePopover.appendChild(freezeRelRow);
+
     // Sleep Fade Timer
     const sleepSection = document.createElement('div');
     sleepSection.className = 'space-sleep-section';
@@ -1374,11 +1414,17 @@ export class AmbientApp {
     this.bpmSlider.value = String(state.bpm);
     this.scaleSelect.value = state.scaleId;
     this.sceneBtnLabel.textContent = state.activeSceneLabel || 'Scenes';
+    const isMorphActive = this.autoMorphRaf !== null;
+    this.sceneBtn.classList.toggle('is-morphing', isMorphActive);
+    this.sceneMorphBadge.hidden = !isMorphActive;
+    if (isMorphActive) {
+      this.sceneMorphBadge.textContent = `${Math.round(this.morphProgress * 100)}%`;
+    }
     this.scenePopover.sync(
       state.activeSceneLabel,
       this.store.getUserScenes(),
       this.morphProgress,
-      this.autoMorphRaf !== null
+      isMorphActive
     );
 
     const playingCount = state.sequences.filter((s) => s.isPlaying).length;
@@ -1433,6 +1479,10 @@ export class AmbientApp {
     this.freezeBtn.setAttribute('aria-pressed', state.reverbFreeze ? 'true' : 'false');
     const freezeStateEl = this.freezeBtn.querySelector('.freeze-state');
     if (freezeStateEl) freezeStateEl.textContent = state.reverbFreeze ? 'FROZEN' : 'OFF';
+    if (this.freezeReleaseSlider && this.freezeReleaseValEl) {
+      this.freezeReleaseSlider.value = String(state.freezeRelease);
+      this.freezeReleaseValEl.textContent = `${state.freezeRelease.toFixed(1)}s`;
+    }
 
     // Zen dock telemetry sync
     if (this.zenDock) {
@@ -1687,9 +1737,16 @@ export class AmbientApp {
     if (!this.ensureMorphEndpoints(targetKey) || !this.morphSource || !this.morphTargetSnap) {
       return;
     }
+    // Auto-start playback if idle so the user immediately hears the live morph
+    if (!this.store.getState().isPlaying) {
+      this.togglePlay();
+    }
     this.autoMorphStartT = this.morphProgress >= 0.995 ? 0 : this.morphProgress;
     this.autoMorphStartMs = performance.now();
     this.autoMorphDurationMs = Math.max(500, durationSec * 1000 * (1 - this.autoMorphStartT));
+    this.sceneBtn.classList.add('is-morphing');
+    this.sceneMorphBadge.hidden = false;
+    this.sceneMorphBadge.textContent = `${Math.round(this.autoMorphStartT * 100)}%`;
     this.scenePopover.setMorphState(this.autoMorphStartT, true);
 
     const step = (now: number) => {
@@ -1704,6 +1761,7 @@ export class AmbientApp {
       this.morphProgress = t;
       const morphed = morphSnapshots(this.morphSource, this.morphTargetSnap, t);
       this.store.applyMorphedSnapshot(morphed);
+      this.sceneMorphBadge.textContent = `${Math.round(t * 100)}%`;
       this.scenePopover.setMorphState(t, frac < 1);
 
       if (frac < 1) {
@@ -1724,12 +1782,16 @@ export class AmbientApp {
     if (this.autoMorphRaf !== null) {
       cancelAnimationFrame(this.autoMorphRaf);
       this.autoMorphRaf = null;
+      this.sceneBtn.classList.remove('is-morphing');
+      this.sceneMorphBadge.hidden = true;
       this.scenePopover.setMorphState(this.morphProgress, false);
     }
   }
 
   private resetMorphState(): void {
     this.stopAutoMorph();
+    this.sceneBtn.classList.remove('is-morphing');
+    this.sceneMorphBadge.hidden = true;
     this.morphSource = null;
     this.morphTargetSnap = null;
     this.morphTargetKey = null;
