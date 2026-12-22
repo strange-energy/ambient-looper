@@ -1,4 +1,3 @@
-import { ORGANIC_CATALOG } from '../audio/organic';
 import { AmbientAudioEngine } from '../audio/engine';
 import { MidiManager } from '../audio/midi';
 import { SYNTH_CATALOG } from '../audio/synths';
@@ -41,11 +40,13 @@ import {
 } from '../types';
 import { BiospherePanel } from './biospherePanel';
 import { DriftPopover } from './driftPopover';
-import { icons, organicSigils } from './icons';
+import { icons } from './icons';
 import { MidiPopover } from './midiPopover';
+import { MorphPanel } from './morphPanel';
 import { OrbitCanvas } from './orbitCanvas';
 import { ScenePopover } from './scenePopover';
 import { SculptorPanel } from './sculptorPanel';
+import { TooltipManager } from './tooltipManager';
 import { VoiceRail } from './voiceRail';
 
 interface GlobalSliderRef {
@@ -71,7 +72,25 @@ export class AmbientApp {
   private organicLoading = new Set<OrganicSoundId>();
   private rafId: number | null = null;
 
+  // View toggle state (Sanctuary-first default)
+  private studioOpen = false;
+  private biosphereOpen = false;
+  private morphOpen = false;
+  private transportOpen = true;
+  private uiHidden = false;
+
   // Header & Stage UI refs
+  private studioToggleBtn!: HTMLButtonElement;
+  private bioToggleBtn!: HTMLButtonElement;
+  private bioLiveDot!: HTMLElement;
+  private morphBtn!: HTMLButtonElement;
+  private morphBadge!: HTMLElement;
+  private hideUiBtn!: HTMLButtonElement;
+  private restoreUiBtn!: HTMLButtonElement;
+  private transportDock!: HTMLElement;
+  private transportTrigger!: HTMLButtonElement;
+  private transportTrigDot!: HTMLElement;
+  private transportTrigLabel!: HTMLElement;
   private playBtn!: HTMLButtonElement;
   private recBtn!: HTMLButtonElement;
   private recLabelEl!: HTMLElement;
@@ -85,17 +104,20 @@ export class AmbientApp {
   private scenePopover!: ScenePopover;
   private sceneBtn!: HTMLButtonElement;
   private sceneBtnLabel!: HTMLElement;
-  private sceneMorphBadge!: HTMLElement;
+  private morphPanel!: MorphPanel;
   private orbitStatusEl!: HTMLElement;
-  private morphSource: SceneSnapshot | null = null;
-  private morphTargetSnap: SceneSnapshot | null = null;
-  private morphTargetKey: string | null = null;
-  private morphTargetLabel = '';
+  private morphKeyA = 'current';
+  private morphKeyB = '';
+  private morphSnapA: SceneSnapshot | null = null;
+  private morphSnapB: SceneSnapshot | null = null;
+  private morphLabelA = '';
+  private morphLabelB = '';
   private morphProgress = 0;
   private autoMorphRaf: number | null = null;
   private autoMorphStartMs = 0;
   private autoMorphDurationMs = 4000;
   private autoMorphStartT = 0;
+  private autoMorphTargetT = 1;
   private leftConsoleEl!: HTMLElement;
   private spacePopover!: HTMLElement;
   private spaceBtn!: HTMLButtonElement;
@@ -105,16 +127,6 @@ export class AmbientApp {
   private freezeReleaseSlider!: HTMLInputElement;
   private freezeReleaseValEl!: HTMLElement;
   private sleepButtons: Array<{ mins: number; btn: HTMLButtonElement }> = [];
-  private zenBtn!: HTMLButtonElement;
-  private zenDock!: HTMLElement;
-  private zenPlayBtn!: HTMLButtonElement;
-  private zenRecBtn!: HTMLButtonElement;
-  private zenSceneLabel!: HTMLElement;
-  private zenFreezeBtn!: HTMLButtonElement;
-  private zenSleepBtn!: HTMLButtonElement;
-  private zenBioBtns = new Map<OrganicSoundId, HTMLButtonElement>();
-  private isZenMode = false;
-  private zenIdleTimer: number | null = null;
   private sleepDurationMin = 0;
   private sleepEndMs: number | null = null;
   private sleepInterval: number | null = null;
@@ -171,8 +183,13 @@ export class AmbientApp {
     });
 
     this.selectedSequenceId = this.store.getState().sequences[0]?.id ?? null;
+    const altPreset =
+      PRESETS.find((p) => p.label !== this.store.getState().activeSceneLabel) ?? PRESETS[0];
+    this.morphKeyA = 'current';
+    this.morphKeyB = `preset:${altPreset.id}`;
 
     this.buildShell();
+    new TooltipManager();
     this.bindKeyboardShortcuts();
 
     this.store.subscribe((state) => {
@@ -180,6 +197,7 @@ export class AmbientApp {
       this.syncUI();
     });
 
+    this.applyViewClasses();
     this.engine.syncState(this.store.getState());
     this.syncUI();
     this.startAnimationLoop();
@@ -193,56 +211,43 @@ export class AmbientApp {
             <span class="brand-orb" aria-hidden="true"></span>
             <div class="brand-text">
               <span class="brand-name">AETHER</span>
-              <span class="brand-sub">Resonance Vessel · Sector IV</span>
+              <span class="brand-sub">Sanctuary · Sector IV</span>
             </div>
           </div>
 
-          <div class="transport-cluster">
-            <button type="button" class="play-btn" id="play-btn" title="Play / Stop all channels (Space)">
-              <span class="play-icon">${icons.play}</span>
-              <span class="play-label">Play All</span>
+          <div class="view-toggles" role="group" aria-label="Workspace panels">
+            <button type="button" class="ghost-btn view-toggle-btn" id="studio-toggle-btn" title="Toggle Studio console (S)" aria-pressed="false">
+              ${icons.sliders}
+              <span>Studio</span>
             </button>
-
-            <button type="button" class="rec-btn" id="rec-btn" title="Record live master mix to lossless WAV (R)" aria-pressed="false">
-              <span class="rec-dot" aria-hidden="true"></span>
-              <span class="rec-label" id="rec-label">Rec</span>
+            <button type="button" class="ghost-btn view-toggle-btn" id="bio-toggle-btn" title="Toggle Biosphere wing (B)" aria-pressed="false">
+              <span class="bio-live-dot" id="bio-live-dot" hidden></span>
+              ${icons.biosphere}
+              <span>Biosphere</span>
             </button>
-
-            <div class="bpm-group" title="Tempo (BPM)" data-midi-scope="global" data-midi-param="bpm">
-              <button type="button" class="step-btn" id="bpm-dec" aria-label="Decrease BPM">−</button>
-              <div class="bpm-readout">
-                <span class="bpm-value" id="bpm-value">74</span>
-                <span class="bpm-unit">BPM</span>
-              </div>
-              <button type="button" class="step-btn" id="bpm-inc" aria-label="Increase BPM">+</button>
-              <input type="range" class="bpm-slider" id="bpm-slider" min="30" max="200" step="1" aria-label="Tempo slider" />
-              <button type="button" class="tap-btn" id="tap-btn" title="Tap tempo">Tap</button>
-            </div>
-
-            <button type="button" class="metro-btn" id="metro-btn" title="Toggle Metronome (M)" aria-pressed="false">
-              <span class="metro-led" id="metro-led"></span>
-              ${icons.metronome}
-              <span>Click</span>
+            <button type="button" class="ghost-btn view-toggle-btn" id="morph-btn" title="Scene Morph crossfader (X)" aria-pressed="false">
+              ${icons.morph}
+              <span>Morph</span>
+              <span class="scene-morph-badge" id="morph-badge" hidden>0%</span>
             </button>
           </div>
 
           <div class="header-right">
-            <label class="header-select-wrap" title="Harmonic Scale">
+            <label class="header-select-wrap" title="Harmonic scale">
               <span class="header-label">Scale</span>
               <select class="minimal-select" id="scale-select"></select>
             </label>
 
             <div class="popover-anchor">
-              <button type="button" class="ghost-btn scene-btn" id="scene-btn" title="Scenes & Smooth Morphing" aria-expanded="false">
+              <button type="button" class="ghost-btn scene-btn" id="scene-btn" title="Load or save scenes" aria-expanded="false">
                 ${icons.scenes}
                 <span class="scene-btn-label" id="scene-btn-label">Glass Horizon</span>
-                <span class="scene-morph-badge" id="scene-morph-badge" hidden>0%</span>
               </button>
               <div class="scene-popover" id="scene-popover" hidden></div>
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="ghost-btn drift-btn" id="drift-btn" title="Global Drift Matrix" aria-pressed="false" aria-expanded="false">
+              <button type="button" class="ghost-btn drift-btn" id="drift-btn" title="Modulation Drift matrix" aria-pressed="false" aria-expanded="false">
                 <span class="drift-led"></span>
                 ${icons.drift}
                 <span>Drift</span>
@@ -252,7 +257,7 @@ export class AmbientApp {
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="ghost-btn midi-btn" id="midi-btn" title="Web MIDI Controller & Learn Matrix" aria-pressed="false" aria-expanded="false">
+              <button type="button" class="ghost-btn midi-btn" id="midi-btn" title="MIDI controller & learn" aria-pressed="false" aria-expanded="false">
                 <span class="midi-led" id="midi-led"></span>
                 ${icons.midi}
                 <span>MIDI</span>
@@ -262,7 +267,7 @@ export class AmbientApp {
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="ghost-btn tape-btn" id="tape-btn" title="Cassette Tape Deck" aria-pressed="false" aria-expanded="false">
+              <button type="button" class="ghost-btn tape-btn" id="tape-btn" title="Cassette tape warmth" aria-pressed="false" aria-expanded="false">
                 <span class="tape-led"></span>
                 ${icons.cassette}
                 <span>Tape</span>
@@ -271,7 +276,7 @@ export class AmbientApp {
             </div>
 
             <div class="popover-anchor">
-              <button type="button" class="ghost-btn space-btn" id="space-btn" title="Master Volume, Reverb, Shimmer, Freeze & Sleep Timer" aria-expanded="false">
+              <button type="button" class="ghost-btn space-btn" id="space-btn" title="Reverb, shimmer & sleep" aria-expanded="false">
                 <span class="space-freeze-led" id="space-freeze-led" hidden></span>
                 ${icons.space}
                 <span>Space</span>
@@ -279,6 +284,10 @@ export class AmbientApp {
               </button>
               <div class="space-popover" id="space-popover" hidden></div>
             </div>
+
+            <button type="button" class="ghost-btn hide-ui-btn" id="hide-ui-btn" title="Pure Sanctuary view (H)" aria-label="Hide all UI">
+              ${icons.eyeOff}
+            </button>
           </div>
         </header>
 
@@ -299,13 +308,7 @@ export class AmbientApp {
             <section class="orrery-stage" id="orrery-stage" aria-label="Celestial Orrery">
               <div class="orrery-header">
                 <span>CELESTIAL ORRERY</span>
-                <div class="orrery-head-right">
-                  <span class="orrery-tip">CLICK NODES · CORE PLAYS</span>
-                  <button type="button" class="zen-toggle-btn" id="zen-btn" title="Sanctuary / Zen Mode (Z)" aria-pressed="false">
-                    ${icons.zen}
-                    <span>Zen</span>
-                  </button>
-                </div>
+                <span class="orrery-tip">CLICK NODES TO TOGGLE · CORE PLAYS ALL</span>
               </div>
               <div class="orrery-canvas-wrap" id="orrery-canvas-wrap">
                 <canvas id="orbit-canvas"></canvas>
@@ -318,11 +321,66 @@ export class AmbientApp {
           </div>
         </main>
 
-        <div class="zen-dock" id="zen-dock" hidden aria-label="Sanctuary controls"></div>
+        <!-- Cubase-style Floating Footer Transport Bar -->
+        <div class="transport-dock" id="transport-dock" role="toolbar" aria-label="Transport bar">
+          <button type="button" class="play-btn" id="play-btn" title="Play / Stop all sounds (Space)" aria-pressed="false">
+            <span class="play-icon">${icons.play}</span>
+            <span class="play-label">Play All</span>
+          </button>
+
+          <button type="button" class="rec-btn" id="rec-btn" title="Record WAV audio (R)" aria-pressed="false">
+            <span class="rec-dot" aria-hidden="true"></span>
+            <span class="rec-label" id="rec-label">Rec</span>
+          </button>
+
+          <div class="bpm-group" data-midi-scope="global" data-midi-param="bpm">
+            <button type="button" class="step-btn" id="bpm-dec" title="Slower tempo" aria-label="Decrease BPM">−</button>
+            <div class="bpm-readout">
+              <span class="bpm-value" id="bpm-value">74</span>
+              <span class="bpm-unit">BPM</span>
+            </div>
+            <button type="button" class="step-btn" id="bpm-inc" title="Faster tempo" aria-label="Increase BPM">+</button>
+            <input type="range" class="bpm-slider" id="bpm-slider" min="30" max="200" step="1" title="Tempo BPM" aria-label="Tempo slider" />
+            <button type="button" class="tap-btn" id="tap-btn" title="Tap tempo">Tap</button>
+          </div>
+
+          <button type="button" class="metro-btn" id="metro-btn" title="Metronome click (M)" aria-pressed="false">
+            <span class="metro-led" id="metro-led"></span>
+            ${icons.metronome}
+            <span>Click</span>
+          </button>
+
+          <button type="button" class="transport-hide-btn" id="transport-hide-btn" title="Hide transport bar (T)" aria-label="Hide transport bar">
+            ${icons.chevronDown}
+          </button>
+        </div>
+
+        <button type="button" class="transport-trigger" id="transport-trigger" hidden title="Show transport bar (T)">
+          <span class="transport-trig-dot" id="transport-trig-dot" hidden></span>
+          ${icons.chevronUp}
+          <span id="transport-trig-label">Transport</span>
+        </button>
+
+        <button type="button" class="restore-ui-btn" id="restore-ui-btn" hidden title="Show interface (H)">
+          ${icons.eye}
+          <span>Show UI</span>
+        </button>
+
         <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
       </div>
     `;
 
+    this.studioToggleBtn = this.root.querySelector('#studio-toggle-btn')!;
+    this.bioToggleBtn = this.root.querySelector('#bio-toggle-btn')!;
+    this.bioLiveDot = this.root.querySelector('#bio-live-dot')!;
+    this.morphBtn = this.root.querySelector('#morph-btn')!;
+    this.morphBadge = this.root.querySelector('#morph-badge')!;
+    this.hideUiBtn = this.root.querySelector('#hide-ui-btn')!;
+    this.restoreUiBtn = this.root.querySelector('#restore-ui-btn')!;
+    this.transportDock = this.root.querySelector('#transport-dock')!;
+    this.transportTrigger = this.root.querySelector('#transport-trigger')!;
+    this.transportTrigDot = this.root.querySelector('#transport-trig-dot')!;
+    this.transportTrigLabel = this.root.querySelector('#transport-trig-label')!;
     this.playBtn = this.root.querySelector('#play-btn')!;
     this.recBtn = this.root.querySelector('#rec-btn')!;
     this.recLabelEl = this.root.querySelector('#rec-label')!;
@@ -334,15 +392,12 @@ export class AmbientApp {
     this.scenePopoverEl = this.root.querySelector('#scene-popover')!;
     this.sceneBtn = this.root.querySelector('#scene-btn')!;
     this.sceneBtnLabel = this.root.querySelector('#scene-btn-label')!;
-    this.sceneMorphBadge = this.root.querySelector('#scene-morph-badge')!;
     this.orbitStatusEl = this.root.querySelector('#orbit-status')!;
     this.leftConsoleEl = this.root.querySelector('#left-console')!;
     this.spacePopover = this.root.querySelector('#space-popover')!;
     this.spaceBtn = this.root.querySelector('#space-btn')!;
     this.spaceFreezeLed = this.root.querySelector('#space-freeze-led')!;
     this.spaceSleepBadge = this.root.querySelector('#space-sleep-badge')!;
-    this.zenBtn = this.root.querySelector('#zen-btn')!;
-    this.zenDock = this.root.querySelector('#zen-dock')!;
     this.tapePopover = this.root.querySelector('#tape-popover')!;
     this.tapeBtn = this.root.querySelector('#tape-btn')!;
     this.driftPopoverEl = this.root.querySelector('#drift-popover')!;
@@ -445,16 +500,38 @@ export class AmbientApp {
     this.leftConsoleEl.appendChild(this.voiceRail.el);
     this.leftConsoleEl.appendChild(this.sculptorPanel.el);
 
-    // Right Stage: Interactive Celestial Orrery + Biosphere Organic Sanctuary
-    const rightStageEl = this.root.querySelector('#right-stage') as HTMLElement;
+    // Right-Side Biosphere Wing (sibling column in #vessel-stage)
+    const vesselStageEl = this.root.querySelector('#vessel-stage') as HTMLElement;
     this.biospherePanel = new BiospherePanel({
-      onToggleEnabled: () => this.store.toggleOrganicEnabled(),
+      onToggleEnabled: () => {
+        this.engine.getContext();
+        this.store.toggleOrganicEnabled();
+      },
       onSetMaster: (v) => this.store.setOrganicMaster(v),
       onSetReverb: (v) => this.store.setOrganicReverb(v),
-      onToggleSound: (id) => this.store.toggleOrganicSound(id),
-      onSetLevel: (id, v) => this.store.setOrganicLevel(id, v),
+      onToggleSound: (id) => {
+        this.engine.getContext();
+        this.store.toggleOrganicSound(id);
+      },
+      onSetLevel: (id, v) => {
+        this.engine.getContext();
+        this.store.setOrganicLevel(id, v);
+      },
+      onClose: () => {
+        this.biosphereOpen = false;
+        this.applyViewClasses();
+      },
+      onApplyMood: (levels, label) => {
+        this.engine.getContext();
+        this.store.applyOrganicMood(levels);
+        this.showToast(`Biosphere · ${label}`);
+      },
+      onClearAll: () => {
+        this.store.clearOrganicLevels();
+        this.showToast('Biosphere cleared');
+      },
     });
-    rightStageEl.appendChild(this.biospherePanel.el);
+    vesselStageEl.appendChild(this.biospherePanel.el);
     const canvas = this.root.querySelector('#orbit-canvas') as HTMLCanvasElement;
     this.orbitCanvas = new OrbitCanvas(canvas, {
       onToggleBeat: (seqId, beatIdx) => this.store.toggleBeat(seqId, beatIdx),
@@ -490,14 +567,42 @@ export class AmbientApp {
     });
 
     this.buildPopovers();
-    this.buildZenDock();
+    this.buildMorphPanel();
     this.initMidi();
     this.bindDriftInteractions();
     this.bindMidiInteractions();
-    this.zenBtn.addEventListener('click', () => this.toggleZenMode());
-    const wakeZen = () => this.bumpZenActivity();
-    window.addEventListener('pointermove', wakeZen, { passive: true });
-    window.addEventListener('pointerdown', wakeZen, { passive: true });
+
+    // Sanctuary / Panel / Transport toggles
+    this.studioToggleBtn.addEventListener('click', () => {
+      this.studioOpen = !this.studioOpen;
+      this.applyViewClasses();
+    });
+    this.bioToggleBtn.addEventListener('click', () => {
+      this.biosphereOpen = !this.biosphereOpen;
+      this.applyViewClasses();
+    });
+    this.morphBtn.addEventListener('click', () => {
+      this.morphOpen = !this.morphOpen;
+      this.applyViewClasses();
+      this.syncMorphPanel();
+    });
+    this.hideUiBtn.addEventListener('click', () => {
+      this.uiHidden = true;
+      this.closeAllPopovers();
+      this.applyViewClasses();
+    });
+    this.restoreUiBtn.addEventListener('click', () => {
+      this.uiHidden = false;
+      this.applyViewClasses();
+    });
+    this.root.querySelector('#transport-hide-btn')!.addEventListener('click', () => {
+      this.transportOpen = false;
+      this.applyViewClasses();
+    });
+    this.transportTrigger.addEventListener('click', () => {
+      this.transportOpen = true;
+      this.applyViewClasses();
+    });
   }
 
   private setDriftLinking(enabled: boolean): void {
@@ -674,10 +779,11 @@ export class AmbientApp {
     if (driftParam) {
       row.dataset.driftScope = 'global';
       row.dataset.driftParam = driftParam;
-      row.title = `${label} — Right-click or Alt+Click to attach Drift`;
+      row.title = `${label} · Right-click to drift`;
     } else {
       row.dataset.midiScope = 'global';
       row.dataset.midiParam = 'masterVolume';
+      row.title = 'Master output level';
     }
 
     const head = document.createElement('div');
@@ -811,10 +917,6 @@ export class AmbientApp {
           this.showToast(`Imported "${res.scene.name}"`);
         }
       },
-      onMorphInput: (targetKey, t) => this.handleMorphInput(targetKey, t),
-      onMorphCommit: (targetKey, t) => this.handleMorphCommit(targetKey, t),
-      onStartAutoMorph: (targetKey, durSec) => this.startAutoMorph(targetKey, durSec),
-      onStopAutoMorph: () => this.stopAutoMorph(),
     });
 
     this.sceneBtn.addEventListener('click', (e) => {
@@ -824,9 +926,7 @@ export class AmbientApp {
       if (willOpen) {
         this.scenePopover.sync(
           this.store.getState().activeSceneLabel,
-          this.store.getUserScenes(),
-          this.morphProgress,
-          this.autoMorphRaf !== null
+          this.store.getUserScenes()
         );
         this.scenePopoverEl.hidden = false;
         this.sceneBtn.classList.add('is-open');
@@ -880,6 +980,7 @@ export class AmbientApp {
     this.freezeBtn.id = 'freeze-btn';
     this.freezeBtn.className = 'freeze-toggle-btn';
     this.freezeBtn.innerHTML = `${icons.freeze}<span>Reverb Freeze</span><span class="freeze-state">OFF</span>`;
+    this.freezeBtn.title = 'Hold lush reverb tail';
     this.freezeBtn.setAttribute('aria-pressed', 'false');
     this.freezeBtn.addEventListener('click', () => {
       this.engine.getContext();
@@ -890,7 +991,7 @@ export class AmbientApp {
     // Freeze Release decay slider (0.4s - 6.0s)
     const freezeRelRow = document.createElement('label');
     freezeRelRow.className = 'space-row';
-    freezeRelRow.title = 'Reverb Freeze fade-out release time';
+    freezeRelRow.title = 'Freeze fade-out time';
     const freezeRelHead = document.createElement('div');
     freezeRelHead.className = 'space-row-head';
     const freezeRelTitle = document.createElement('span');
@@ -933,6 +1034,7 @@ export class AmbientApp {
       btn.type = 'button';
       btn.className = 'sleep-pill';
       btn.textContent = mins === 0 ? 'OFF' : `${mins}m`;
+      btn.title = mins === 0 ? 'Disable sleep fade' : `Fade out after ${mins}m`;
       btn.addEventListener('click', () => this.setSleepTimer(mins));
       this.sleepButtons.push({ mins, btn });
       sleepPills.appendChild(btn);
@@ -949,6 +1051,7 @@ export class AmbientApp {
     this.tapePowerBtn.id = 'tape-power-btn';
     this.tapePowerBtn.className = 'tape-power-btn';
     this.tapePowerBtn.textContent = state.cassetteEnabled ? 'ON' : 'OFF';
+    this.tapePowerBtn.title = 'Toggle tape saturation';
     this.tapePowerBtn.setAttribute('aria-pressed', state.cassetteEnabled ? 'true' : 'false');
     this.tapePowerBtn.addEventListener('click', () => this.store.toggleCassette());
     tapeHead.appendChild(this.tapePowerBtn);
@@ -1008,6 +1111,7 @@ export class AmbientApp {
       btn.type = 'button';
       btn.className = 'tape-preset-btn';
       btn.textContent = p.label;
+      btn.title = `Load ${p.label} tape tone`;
       btn.addEventListener('click', () => {
         this.store.setMasterParams({
           cassetteEnabled: true,
@@ -1246,9 +1350,27 @@ export class AmbientApp {
           this.setDriftLinking(false);
           return;
         }
-        if (this.isZenMode) {
+        const anyPopOpen =
+          !this.scenePopoverEl.hidden ||
+          !this.spacePopover.hidden ||
+          !this.tapePopover.hidden ||
+          !this.driftPopoverEl.hidden ||
+          !this.midiPopoverEl.hidden;
+        if (anyPopOpen) {
           e.preventDefault();
-          this.setZenMode(false);
+          this.closeAllPopovers();
+          return;
+        }
+        if (this.morphOpen) {
+          e.preventDefault();
+          this.morphOpen = false;
+          this.applyViewClasses();
+          return;
+        }
+        if (this.uiHidden) {
+          e.preventDefault();
+          this.uiHidden = false;
+          this.applyViewClasses();
           return;
         }
       }
@@ -1269,38 +1391,86 @@ export class AmbientApp {
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         this.store.toggleMetronome();
-      } else if (e.key === 'z' || e.key === 'Z') {
-        e.preventDefault();
-        this.toggleZenMode();
       } else if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         void this.toggleRecording();
+      } else if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        this.transportOpen = !this.transportOpen;
+        this.applyViewClasses();
+      } else if (e.key === 's' || e.key === 'S') {
+        e.preventDefault();
+        this.studioOpen = !this.studioOpen;
+        this.applyViewClasses();
+      } else if (e.key === 'b' || e.key === 'B') {
+        e.preventDefault();
+        this.biosphereOpen = !this.biosphereOpen;
+        this.applyViewClasses();
+      } else if (e.key === 'x' || e.key === 'X') {
+        e.preventDefault();
+        this.morphOpen = !this.morphOpen;
+        this.applyViewClasses();
+        this.syncMorphPanel();
+      } else if (e.key === 'h' || e.key === 'H' || e.key === 'z' || e.key === 'Z') {
+        e.preventDefault();
+        this.uiHidden = !this.uiHidden;
+        if (this.uiHidden) this.closeAllPopovers();
+        this.applyViewClasses();
       }
     });
   }
 
+  private isOrganicLive(state: import('../types').AppState): boolean {
+    return (
+      state.organic.enabled && ORGANIC_SOUND_IDS.some((id) => state.organic.levels[id] > 0.005)
+    );
+  }
+
+  private hasArmedOrganic(state: import('../types').AppState): boolean {
+    return ORGANIC_SOUND_IDS.some((id) => state.organic.levels[id] > 0.005);
+  }
+
+  private isAnySoundPlaying(state: import('../types').AppState): boolean {
+    return state.isPlaying || this.isOrganicLive(state);
+  }
+
+  private startAllPlayback(): void {
+    this.engine.getContext();
+    this.sequenceSteps.clear();
+    this.hasVisualBeat = false;
+    this.lastBeatTime = 0;
+    this.store.startAllSequences();
+    const ids = this.store.getState().sequences.map((s) => s.id);
+    this.engine.startAll(() => this.store.getState(), ids);
+    const latest = this.store.getState();
+    if (this.hasArmedOrganic(latest) && !latest.organic.enabled) {
+      this.store.setOrganicEnabled(true);
+    }
+  }
+
+  private stopAllPlayback(): void {
+    this.engine.stop();
+    this.store.stopAllSequences();
+    if (this.store.getState().organic.enabled) {
+      this.store.setOrganicEnabled(false);
+    }
+    this.sequenceSteps.clear();
+    this.hasVisualBeat = false;
+    this.lastBeatTime = 0;
+    for (const s of this.store.getState().sequences) {
+      this.voiceRail.setBeatProgress(s.id, -1, s.length, false);
+    }
+    this.sculptorPanel.setActiveBeat(-1, false);
+    this.sculptorPanel.setActivePitch(null);
+    this.sculptorPanel.setLiveDriftValues(null, {});
+    this.clearGlobalDriftGhosts();
+  }
+
   private togglePlay(): void {
-    const state = this.store.getState();
-    if (state.isPlaying) {
-      this.engine.stop();
-      this.store.stopAllSequences();
-      this.sequenceSteps.clear();
-      this.hasVisualBeat = false;
-      this.lastBeatTime = 0;
-      for (const s of this.store.getState().sequences) {
-        this.voiceRail.setBeatProgress(s.id, -1, s.length, false);
-      }
-      this.sculptorPanel.setActiveBeat(-1, false);
-      this.sculptorPanel.setActivePitch(null);
-      this.sculptorPanel.setLiveDriftValues(null, {});
-      this.clearGlobalDriftGhosts();
+    if (this.isAnySoundPlaying(this.store.getState())) {
+      this.stopAllPlayback();
     } else {
-      this.sequenceSteps.clear();
-      this.hasVisualBeat = false;
-      this.lastBeatTime = 0;
-      this.store.startAllSequences();
-      const ids = this.store.getState().sequences.map((s) => s.id);
-      this.engine.startAll(() => this.store.getState(), ids);
+      this.startAllPlayback();
     }
   }
 
@@ -1369,10 +1539,22 @@ export class AmbientApp {
     this.recBtn.classList.toggle('is-recording', active);
     this.recBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
     this.recLabelEl.textContent = text;
-    if (this.zenRecBtn) {
-      this.zenRecBtn.classList.toggle('is-recording', active);
-      this.zenRecBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      this.zenRecBtn.innerHTML = `<span class="rec-dot" aria-hidden="true"></span><span>${text}</span>`;
+    this.updateTransportTriggerUI();
+  }
+
+  private updateTransportTriggerUI(): void {
+    const isRec = this.engine.isRecording();
+    const state = this.store.getState();
+    const isPlay = this.isAnySoundPlaying(state);
+    this.transportTrigger.classList.toggle('is-recording', isRec);
+    this.transportTrigger.classList.toggle('is-playing', !isRec && isPlay);
+    this.transportTrigDot.hidden = !isRec && !isPlay;
+    if (isRec) {
+      this.transportTrigLabel.textContent = `Rec ${this.formatElapsed(this.engine.getRecordingElapsedSec())}`;
+    } else if (isPlay) {
+      this.transportTrigLabel.textContent = `Transport · ${state.bpm}`;
+    } else {
+      this.transportTrigLabel.textContent = 'Transport';
     }
   }
 
@@ -1401,12 +1583,14 @@ export class AmbientApp {
       this.selectedSequenceId = state.sequences[0]?.id ?? null;
     }
 
-    // Transport
-    this.playBtn.classList.toggle('is-playing', state.isPlaying);
+    // Transport (reflects both sequences and Biosphere)
+    const anyPlaying = this.isAnySoundPlaying(state);
+    this.playBtn.classList.toggle('is-playing', anyPlaying);
+    this.playBtn.setAttribute('aria-pressed', anyPlaying ? 'true' : 'false');
     const iconEl = this.playBtn.querySelector('.play-icon');
     const labelEl = this.playBtn.querySelector('.play-label');
-    if (iconEl) iconEl.innerHTML = state.isPlaying ? icons.stop : icons.play;
-    if (labelEl) labelEl.textContent = state.isPlaying ? 'Stop' : 'Play All';
+    if (iconEl) iconEl.innerHTML = anyPlaying ? icons.stop : icons.play;
+    if (labelEl) labelEl.textContent = anyPlaying ? 'Stop' : 'Play All';
 
     this.metroBtn.classList.toggle('is-active', state.metronomeEnabled);
     this.metroBtn.setAttribute('aria-pressed', state.metronomeEnabled ? 'true' : 'false');
@@ -1414,18 +1598,13 @@ export class AmbientApp {
     this.bpmSlider.value = String(state.bpm);
     this.scaleSelect.value = state.scaleId;
     this.sceneBtnLabel.textContent = state.activeSceneLabel || 'Scenes';
-    const isMorphActive = this.autoMorphRaf !== null;
-    this.sceneBtn.classList.toggle('is-morphing', isMorphActive);
-    this.sceneMorphBadge.hidden = !isMorphActive;
-    if (isMorphActive) {
-      this.sceneMorphBadge.textContent = `${Math.round(this.morphProgress * 100)}%`;
-    }
-    this.scenePopover.sync(
-      state.activeSceneLabel,
-      this.store.getUserScenes(),
-      this.morphProgress,
-      isMorphActive
-    );
+    this.scenePopover.sync(state.activeSceneLabel, this.store.getUserScenes());
+    this.syncMorphPanel();
+    this.updateTransportTriggerUI();
+
+    const anyBioLive =
+      state.organic.enabled && ORGANIC_SOUND_IDS.some((id) => state.organic.levels[id] > 0.005);
+    this.bioLiveDot.hidden = !anyBioLive;
 
     const playingCount = state.sequences.filter((s) => s.isPlaying).length;
     this.orbitStatusEl.textContent = `${playingCount} / ${state.sequences.length} ACTIVE`;
@@ -1433,6 +1612,7 @@ export class AmbientApp {
     this.tapeBtn.classList.toggle('is-active', state.cassetteEnabled);
     this.tapeBtn.setAttribute('aria-pressed', state.cassetteEnabled ? 'true' : 'false');
     this.tapePowerBtn.textContent = state.cassetteEnabled ? 'ON' : 'OFF';
+    this.tapePowerBtn.title = 'Toggle tape saturation';
     this.tapePowerBtn.classList.toggle('is-on', state.cassetteEnabled);
     this.tapePowerBtn.setAttribute('aria-pressed', state.cassetteEnabled ? 'true' : 'false');
 
@@ -1483,24 +1663,6 @@ export class AmbientApp {
       this.freezeReleaseSlider.value = String(state.freezeRelease);
       this.freezeReleaseValEl.textContent = `${state.freezeRelease.toFixed(1)}s`;
     }
-
-    // Zen dock telemetry sync
-    if (this.zenDock) {
-      this.zenPlayBtn.classList.toggle('is-playing', state.isPlaying);
-      this.zenPlayBtn.innerHTML = `${state.isPlaying ? icons.stop : icons.play}`;
-      this.zenPlayBtn.setAttribute('aria-label', state.isPlaying ? 'Stop' : 'Play All');
-      const scLabel = SCALE_LIST.find((s) => s.id === state.scaleId)?.label ?? state.scaleId;
-      this.zenSceneLabel.textContent = `${state.activeSceneLabel} · ${scLabel}`;
-      this.zenFreezeBtn.classList.toggle('is-active', state.reverbFreeze);
-      this.zenFreezeBtn.setAttribute('aria-pressed', state.reverbFreeze ? 'true' : 'false');
-      for (const id of ORGANIC_SOUND_IDS) {
-        const btn = this.zenBioBtns.get(id);
-        if (!btn) continue;
-        const active = state.organic.enabled && state.organic.levels[id] > 0.005;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      }
-    }
     this.updateSleepUI();
 
     // Channel Strip & Focused Sculptor
@@ -1531,6 +1693,7 @@ export class AmbientApp {
 
     // Orrery canvas state & Biosphere panel
     this.orbitCanvas?.updateSequences(state.sequences);
+    this.orbitCanvas?.updateOrganic(state.organic);
     this.orbitCanvas?.setSelectedSequence(this.selectedSequenceId);
     this.biospherePanel.sync(state.organic, this.organicLoading);
   }
@@ -1663,12 +1826,116 @@ export class AmbientApp {
     }, 3200);
   }
 
-  private resolveMorphTarget(
-    targetKey: string
+  private buildMorphPanel(): void {
+    this.morphPanel = new MorphPanel({
+      onClose: () => {
+        this.morphOpen = false;
+        this.applyViewClasses();
+      },
+      onCaptureDeckA: () => {
+        this.stopAutoMorph();
+        this.morphKeyA = 'current';
+        this.morphSnapA = captureSnapshot(this.store.getState());
+        this.morphLabelA = this.store.getState().activeSceneLabel || 'Live Mix';
+        this.morphProgress = 0;
+        this.syncMorphPanel();
+        this.showToast(`Captured "${this.morphLabelA}" into Deck A`);
+      },
+      onSwapDecks: () => {
+        this.stopAutoMorph();
+        if (this.morphKeyA === 'current') {
+          this.morphSnapA = captureSnapshot(this.store.getState());
+          this.morphLabelA = this.store.getState().activeSceneLabel || 'Live Mix';
+        }
+        const tmpK = this.morphKeyA;
+        this.morphKeyA = this.morphKeyB;
+        this.morphKeyB = tmpK;
+        const tmpS = this.morphSnapA;
+        this.morphSnapA = this.morphSnapB;
+        this.morphSnapB = tmpS;
+        const tmpL = this.morphLabelA;
+        this.morphLabelA = this.morphLabelB;
+        this.morphLabelB = tmpL;
+        this.morphProgress = 1 - this.morphProgress;
+        this.syncMorphPanel();
+      },
+      onSelectDeckA: (key) => {
+        this.stopAutoMorph();
+        this.morphKeyA = key;
+        this.morphSnapA = null;
+        this.morphLabelA = '';
+        this.syncMorphPanel();
+      },
+      onSelectDeckB: (key) => {
+        this.stopAutoMorph();
+        this.morphKeyB = key;
+        this.morphSnapB = null;
+        this.morphLabelB = '';
+        this.syncMorphPanel();
+      },
+      onMorphInput: (t) => this.handleMorphInput(t),
+      onMorphCommit: (t) => this.handleMorphCommit(t),
+      onStartAutoGlide: (durSec) => this.startAutoMorph(durSec),
+      onStopAutoGlide: () => this.stopAutoMorph(),
+    });
+    const shell = this.root.querySelector('.vessel-shell')!;
+    shell.appendChild(this.morphPanel.el);
+  }
+
+  private syncMorphPanel(): void {
+    if (!this.morphPanel) return;
+    const isMorphActive = this.autoMorphRaf !== null;
+    this.morphBtn.classList.toggle('is-active', this.morphOpen || isMorphActive);
+    this.morphBtn.setAttribute('aria-pressed', this.morphOpen ? 'true' : 'false');
+    this.morphBadge.hidden = !isMorphActive;
+    if (isMorphActive) {
+      this.morphBadge.textContent = `${Math.round(this.morphProgress * 100)}%`;
+    }
+    this.morphPanel.sync(
+      this.store.getState().activeSceneLabel,
+      this.store.getUserScenes(),
+      this.morphKeyA,
+      this.morphKeyB,
+      this.morphProgress,
+      isMorphActive
+    );
+  }
+
+  private applyViewClasses(): void {
+    document.body.classList.toggle('is-studio-open', this.studioOpen);
+    document.body.classList.toggle('is-biosphere-open', this.biosphereOpen);
+    document.body.classList.toggle('is-transport-open', this.transportOpen);
+    document.body.classList.toggle('is-ui-hidden', this.uiHidden);
+
+    this.studioToggleBtn.classList.toggle('is-active', this.studioOpen);
+    this.studioToggleBtn.setAttribute('aria-pressed', this.studioOpen ? 'true' : 'false');
+    this.bioToggleBtn.classList.toggle('is-active', this.biosphereOpen);
+    this.bioToggleBtn.setAttribute('aria-pressed', this.biosphereOpen ? 'true' : 'false');
+    this.morphBtn.classList.toggle('is-active', this.morphOpen || this.autoMorphRaf !== null);
+    this.morphBtn.setAttribute('aria-pressed', this.morphOpen ? 'true' : 'false');
+
+    this.morphPanel.el.hidden = !this.morphOpen || this.uiHidden;
+    this.transportDock.hidden = !this.transportOpen || this.uiHidden;
+    this.transportTrigger.hidden = this.transportOpen || this.uiHidden;
+    this.restoreUiBtn.hidden = !this.uiHidden;
+
+    // Gentle stardust runs in Sanctuary default and Pure Sanctuary (hidden UI)
+    this.orbitCanvas?.setZenMode(!this.studioOpen || this.uiHidden);
+    requestAnimationFrame(() => this.orbitCanvas?.resize());
+  }
+
+  private resolveMorphEndpoint(
+    key: string
   ): { snapshot: SceneSnapshot; label: string } | null {
     const state = this.store.getState();
-    if (targetKey.startsWith('preset:')) {
-      const id = targetKey.slice('preset:'.length);
+    if (key === 'current') {
+      return {
+        snapshot: captureSnapshot(state),
+        label: state.activeSceneLabel || 'Current Mix',
+      };
+    }
+    if (key.startsWith('preset:')) {
+      const id = key.slice('preset:'.length);
       const preset = PRESETS.find((p) => p.id === id);
       if (!preset) return null;
       return {
@@ -1684,8 +1951,8 @@ export class AmbientApp {
         label: preset.label,
       };
     }
-    if (targetKey.startsWith('user:')) {
-      const id = targetKey.slice('user:'.length);
+    if (key.startsWith('user:')) {
+      const id = key.slice('user:'.length);
       const scene = this.store.getUserScenes().find((s) => s.id === id);
       if (!scene) return null;
       return { snapshot: scene.snapshot, label: scene.name };
@@ -1693,85 +1960,89 @@ export class AmbientApp {
     return null;
   }
 
-  private ensureMorphEndpoints(targetKey: string): boolean {
-    if (!this.morphSource) {
-      this.morphSource = captureSnapshot(this.store.getState());
+  private ensureMorphEndpoints(): boolean {
+    if (!this.morphSnapA) {
+      const resA = this.resolveMorphEndpoint(this.morphKeyA);
+      if (!resA) return false;
+      this.morphSnapA = resA.snapshot;
+      this.morphLabelA = resA.label;
     }
-    if (this.morphTargetKey !== targetKey || !this.morphTargetSnap) {
-      const resolved = this.resolveMorphTarget(targetKey);
-      if (!resolved) return false;
-      this.morphTargetKey = targetKey;
-      this.morphTargetSnap = resolved.snapshot;
-      this.morphTargetLabel = resolved.label;
+    if (!this.morphSnapB) {
+      const resB = this.resolveMorphEndpoint(this.morphKeyB);
+      if (!resB) return false;
+      this.morphSnapB = resB.snapshot;
+      this.morphLabelB = resB.label;
     }
     return true;
   }
 
-  private handleMorphInput(targetKey: string, t: number): void {
+  private handleMorphInput(t: number): void {
     this.stopAutoMorph();
-    if (!this.ensureMorphEndpoints(targetKey) || !this.morphSource || !this.morphTargetSnap) {
+    if (!this.ensureMorphEndpoints() || !this.morphSnapA || !this.morphSnapB) {
       return;
     }
     this.morphProgress = Math.max(0, Math.min(1, t));
-    const morphed = morphSnapshots(this.morphSource, this.morphTargetSnap, this.morphProgress);
+    const morphed = morphSnapshots(this.morphSnapA, this.morphSnapB, this.morphProgress);
     this.store.applyMorphedSnapshot(morphed);
   }
 
-  private handleMorphCommit(targetKey: string, t: number): void {
-    this.handleMorphInput(targetKey, t);
+  private handleMorphCommit(t: number): void {
+    this.handleMorphInput(t);
     if (t >= 0.995) {
-      const label = this.morphTargetLabel;
-      this.resetMorphState();
+      const label = this.morphLabelB || this.store.getState().activeSceneLabel;
       this.store.commitMorphedSnapshot(label);
-      this.showToast(`Morphed into "${label}"`);
+      this.showToast(`At Deck B — "${label}"`);
     } else if (t <= 0.005) {
-      this.resetMorphState();
-      this.store.commitMorphedSnapshot();
+      const label = this.morphLabelA || this.store.getState().activeSceneLabel;
+      this.store.commitMorphedSnapshot(label);
+      this.showToast(`At Deck A — "${label}"`);
     } else {
       this.store.commitMorphedSnapshot();
     }
   }
 
-  private startAutoMorph(targetKey: string, durationSec: number): void {
+  private startAutoMorph(durationSec: number): void {
     this.stopAutoMorph();
-    if (!this.ensureMorphEndpoints(targetKey) || !this.morphSource || !this.morphTargetSnap) {
+    if (!this.ensureMorphEndpoints() || !this.morphSnapA || !this.morphSnapB) {
       return;
     }
-    // Auto-start playback if idle so the user immediately hears the live morph
+    // Auto-start playback if idle so the user immediately hears the live crossfade
     if (!this.store.getState().isPlaying) {
-      this.togglePlay();
+      this.startAllPlayback();
     }
-    this.autoMorphStartT = this.morphProgress >= 0.995 ? 0 : this.morphProgress;
+    this.autoMorphStartT = this.morphProgress;
+    this.autoMorphTargetT = this.morphProgress < 0.5 ? 1 : 0;
+    const distance = Math.max(0.05, Math.abs(this.autoMorphTargetT - this.autoMorphStartT));
     this.autoMorphStartMs = performance.now();
-    this.autoMorphDurationMs = Math.max(500, durationSec * 1000 * (1 - this.autoMorphStartT));
-    this.sceneBtn.classList.add('is-morphing');
-    this.sceneMorphBadge.hidden = false;
-    this.sceneMorphBadge.textContent = `${Math.round(this.autoMorphStartT * 100)}%`;
-    this.scenePopover.setMorphState(this.autoMorphStartT, true);
+    this.autoMorphDurationMs = Math.max(400, durationSec * 1000 * distance);
+    this.morphBadge.hidden = false;
+    this.morphBadge.textContent = `${Math.round(this.autoMorphStartT * 100)}%`;
+    this.morphBtn.classList.add('is-active');
+    this.morphPanel.setState(this.autoMorphStartT, true);
 
     const step = (now: number) => {
-      if (!this.morphSource || !this.morphTargetSnap) {
+      if (!this.morphSnapA || !this.morphSnapB) {
         this.stopAutoMorph();
         return;
       }
       const frac = Math.min(1, (now - this.autoMorphStartMs) / this.autoMorphDurationMs);
-      // Smooth ease-in-out curve for atmospheric morphing
       const eased = frac < 0.5 ? 2 * frac * frac : 1 - Math.pow(-2 * frac + 2, 2) / 2;
-      const t = this.autoMorphStartT + (1 - this.autoMorphStartT) * eased;
+      const t = this.autoMorphStartT + (this.autoMorphTargetT - this.autoMorphStartT) * eased;
       this.morphProgress = t;
-      const morphed = morphSnapshots(this.morphSource, this.morphTargetSnap, t);
+      const morphed = morphSnapshots(this.morphSnapA, this.morphSnapB, t);
       this.store.applyMorphedSnapshot(morphed);
-      this.sceneMorphBadge.textContent = `${Math.round(t * 100)}%`;
-      this.scenePopover.setMorphState(t, frac < 1);
+      this.morphBadge.textContent = `${Math.round(t * 100)}%`;
+      this.morphPanel.setState(t, frac < 1);
 
       if (frac < 1) {
         this.autoMorphRaf = requestAnimationFrame(step);
       } else {
-        const label = this.morphTargetLabel;
+        const destLabel = this.autoMorphTargetT === 1 ? this.morphLabelB : this.morphLabelA;
         this.autoMorphRaf = null;
-        this.resetMorphState();
-        this.store.commitMorphedSnapshot(label);
-        this.showToast(`Morphed into "${label}"`);
+        this.morphBadge.hidden = true;
+        this.morphPanel.setState(this.autoMorphTargetT, false);
+        this.store.commitMorphedSnapshot(destLabel);
+        this.showToast(`Glided to "${destLabel}"`);
       }
     };
 
@@ -1782,130 +2053,19 @@ export class AmbientApp {
     if (this.autoMorphRaf !== null) {
       cancelAnimationFrame(this.autoMorphRaf);
       this.autoMorphRaf = null;
-      this.sceneBtn.classList.remove('is-morphing');
-      this.sceneMorphBadge.hidden = true;
-      this.scenePopover.setMorphState(this.morphProgress, false);
+      this.morphBadge.hidden = true;
+      this.morphPanel?.setState(this.morphProgress, false);
     }
   }
 
   private resetMorphState(): void {
     this.stopAutoMorph();
-    this.sceneBtn.classList.remove('is-morphing');
-    this.sceneMorphBadge.hidden = true;
-    this.morphSource = null;
-    this.morphTargetSnap = null;
-    this.morphTargetKey = null;
-    this.morphTargetLabel = '';
+    this.morphSnapA = null;
+    this.morphSnapB = null;
+    this.morphLabelA = '';
+    this.morphLabelB = '';
     this.morphProgress = 0;
-  }
-
-  private buildZenDock(): void {
-    this.zenDock.innerHTML = '';
-
-    this.zenPlayBtn = document.createElement('button');
-    this.zenPlayBtn.type = 'button';
-    this.zenPlayBtn.className = 'zen-dock-play';
-    this.zenPlayBtn.innerHTML = icons.play;
-    this.zenPlayBtn.title = 'Play / Stop All (Space)';
-    this.zenPlayBtn.addEventListener('click', () => this.togglePlay());
-    this.zenDock.appendChild(this.zenPlayBtn);
-
-    this.zenRecBtn = document.createElement('button');
-    this.zenRecBtn.type = 'button';
-    this.zenRecBtn.id = 'zen-rec-btn';
-    this.zenRecBtn.className = 'zen-dock-chip zen-rec-btn';
-    this.zenRecBtn.innerHTML = `<span class="rec-dot" aria-hidden="true"></span><span>Rec</span>`;
-    this.zenRecBtn.title = 'Record lossless WAV (R)';
-    this.zenRecBtn.addEventListener('click', () => void this.toggleRecording());
-    this.zenDock.appendChild(this.zenRecBtn);
-
-    this.zenSceneLabel = document.createElement('div');
-    this.zenSceneLabel.className = 'zen-dock-label';
-    this.zenSceneLabel.textContent = 'Glass Horizon';
-    this.zenDock.appendChild(this.zenSceneLabel);
-
-    const bioStrip = document.createElement('div');
-    bioStrip.className = 'zen-bio-strip';
-    for (const meta of ORGANIC_CATALOG) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'zen-bio-pill';
-      btn.style.setProperty('--bio-color', meta.color);
-      btn.title = `${meta.label} (${meta.subtitle})`;
-      btn.innerHTML = organicSigils[meta.id];
-      btn.addEventListener('click', () => this.store.toggleOrganicSound(meta.id));
-      this.zenBioBtns.set(meta.id, btn);
-      bioStrip.appendChild(btn);
-    }
-    this.zenDock.appendChild(bioStrip);
-
-    this.zenFreezeBtn = document.createElement('button');
-    this.zenFreezeBtn.type = 'button';
-    this.zenFreezeBtn.className = 'zen-dock-chip';
-    this.zenFreezeBtn.innerHTML = `${icons.freeze}<span>Freeze</span>`;
-    this.zenFreezeBtn.addEventListener('click', () => {
-      this.engine.getContext();
-      this.store.toggleReverbFreeze();
-    });
-    this.zenDock.appendChild(this.zenFreezeBtn);
-
-    this.zenSleepBtn = document.createElement('button');
-    this.zenSleepBtn.type = 'button';
-    this.zenSleepBtn.className = 'zen-dock-chip';
-    this.zenSleepBtn.innerHTML = `${icons.timer}<span>OFF</span>`;
-    this.zenSleepBtn.title = 'Cycle Sleep Fade Timer';
-    this.zenSleepBtn.addEventListener('click', () => {
-      const idx = SLEEP_OPTIONS.indexOf(this.sleepDurationMin as (typeof SLEEP_OPTIONS)[number]);
-      const next = SLEEP_OPTIONS[(idx + 1) % SLEEP_OPTIONS.length];
-      this.setSleepTimer(next);
-    });
-    this.zenDock.appendChild(this.zenSleepBtn);
-
-    const exitBtn = document.createElement('button');
-    exitBtn.type = 'button';
-    exitBtn.className = 'zen-dock-chip is-exit';
-    exitBtn.textContent = 'Exit';
-    exitBtn.title = 'Exit Zen Mode (Esc)';
-    exitBtn.addEventListener('click', () => this.setZenMode(false));
-    this.zenDock.appendChild(exitBtn);
-  }
-
-  private toggleZenMode(): void {
-    this.setZenMode(!this.isZenMode);
-  }
-
-  private setZenMode(enabled: boolean): void {
-    this.isZenMode = enabled;
-    if (enabled) {
-      this.closeAllPopovers();
-    }
-    document.body.classList.toggle('is-zen-mode', enabled);
-    this.zenDock.hidden = !enabled;
-    this.zenBtn.classList.toggle('is-active', enabled);
-    this.zenBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-    this.orbitCanvas?.setZenMode(enabled);
-    if (enabled) {
-      this.bumpZenActivity();
-    } else if (this.zenIdleTimer !== null) {
-      window.clearTimeout(this.zenIdleTimer);
-      this.zenIdleTimer = null;
-      this.zenDock.classList.remove('is-idle');
-    }
-    // Re-measure after layout transition
-    requestAnimationFrame(() => this.orbitCanvas?.resize());
-  }
-
-  private bumpZenActivity(): void {
-    if (!this.isZenMode) return;
-    this.zenDock.classList.remove('is-idle');
-    if (this.zenIdleTimer !== null) {
-      window.clearTimeout(this.zenIdleTimer);
-    }
-    this.zenIdleTimer = window.setTimeout(() => {
-      if (this.isZenMode) {
-        this.zenDock.classList.add('is-idle');
-      }
-    }, 6000);
+    this.syncMorphPanel();
   }
 
   private setSleepTimer(minutes: number): void {
@@ -1989,11 +2149,6 @@ export class AmbientApp {
 
     for (const item of this.sleepButtons) {
       item.btn.classList.toggle('is-active', item.mins === this.sleepDurationMin);
-    }
-
-    if (this.zenSleepBtn) {
-      this.zenSleepBtn.classList.toggle('is-active', active);
-      this.zenSleepBtn.innerHTML = `${icons.timer}<span>${formatted}</span>`;
     }
   }
 
@@ -2219,9 +2374,6 @@ export class AmbientApp {
     }
     if (this.sleepInterval !== null) {
       window.clearInterval(this.sleepInterval);
-    }
-    if (this.zenIdleTimer !== null) {
-      window.clearTimeout(this.zenIdleTimer);
     }
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);

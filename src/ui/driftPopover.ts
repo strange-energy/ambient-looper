@@ -58,7 +58,7 @@ export class DriftPopover {
     this.linkBtn.className = 'drift-attach-btn';
     this.linkBtn.id = 'drift-attach-btn';
     this.linkBtn.textContent = '+ Attach';
-    this.linkBtn.title = 'Click any slider or Pitch on screen to attach Drift';
+    this.linkBtn.title = 'Pick a control to drift';
     this.linkBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.callbacks.onToggleLinkMode();
@@ -68,6 +68,7 @@ export class DriftPopover {
     this.powerBtn.type = 'button';
     this.powerBtn.className = 'tape-power-btn';
     this.powerBtn.id = 'drift-power-btn';
+    this.powerBtn.title = 'Enable / bypass Drift';
     this.powerBtn.addEventListener('click', () => this.callbacks.onToggleEnabled());
 
     headBtns.appendChild(this.linkBtn);
@@ -87,6 +88,7 @@ export class DriftPopover {
     clearBtn.type = 'button';
     clearBtn.className = 'drift-clear-btn';
     clearBtn.textContent = 'Clear All';
+    clearBtn.title = 'Remove all Drift patches';
     clearBtn.addEventListener('click', () => this.callbacks.onClearAll());
     this.footerEl.appendChild(hint);
     this.footerEl.appendChild(clearBtn);
@@ -189,7 +191,7 @@ export class DriftPopover {
       toggleBtn.className = `drift-dot-btn ${patch.enabled ? 'is-on' : ''}`;
       toggleBtn.setAttribute('aria-pressed', patch.enabled ? 'true' : 'false');
       toggleBtn.setAttribute('aria-label', `Toggle ${scopeLabel} ${meta.label} Drift`);
-      toggleBtn.title = patch.enabled ? 'Bypass this Drift patch' : 'Enable this Drift patch';
+      toggleBtn.title = patch.enabled ? 'Bypass patch' : 'Enable patch';
       toggleBtn.addEventListener('click', () => {
         const latest = this.rows.get(patch.id)?.patch ?? patch;
         this.callbacks.onUpdatePatch(patch.id, { enabled: !latest.enabled });
@@ -213,7 +215,7 @@ export class DriftPopover {
         modeBtn.type = 'button';
         modeBtn.className = `drift-mode-btn ${patch.mode === 'glide' ? 'is-glide' : ''}`;
         modeBtn.textContent = patch.mode === 'glide' ? 'GLIDE' : 'STEP';
-        modeBtn.title = 'Switch between Step (sample & hold) and Glide (smooth slew)';
+        modeBtn.title = 'Toggle Step or Glide';
         modeBtn.addEventListener('click', () => {
           const latest = this.rows.get(patch.id)?.patch ?? patch;
           this.callbacks.onUpdatePatch(patch.id, {
@@ -225,12 +227,13 @@ export class DriftPopover {
         const scalePill = document.createElement('span');
         scalePill.className = 'drift-mode-pill';
         scalePill.textContent = 'SCALE';
-        scalePill.title = 'Notes strictly quantized to active scale';
+        scalePill.title = 'Quantized to active scale';
         controlsCluster.appendChild(scalePill);
       }
 
       const everySelect = document.createElement('select');
       everySelect.className = 'drift-every-select';
+      everySelect.title = 'Trigger interval';
       everySelect.setAttribute('aria-label', `${scopeLabel} ${meta.label} trigger interval`);
       const suffix = patch.target.scope === 'global' ? 'B' : '×';
       for (const r of DRIFT_RATES) {

@@ -1,4 +1,5 @@
-import type { Sequence } from '../types';
+import { ORGANIC_CATALOG } from '../audio/organic';
+import type { OrganicState, Sequence } from '../types';
 
 export interface OrreryCallbacks {
   onToggleBeat: (sequenceId: string, beatIndex: number) => void;
@@ -53,6 +54,7 @@ export class OrbitCanvas {
   private ripples: Ripple[] = [];
   private chordEdges: ConstellationEdge[] = [];
   private sequences: Sequence[] = [];
+  private organic: OrganicState | null = null;
   private selectedSequenceId: string | null = null;
   private hoverTarget: HoverTarget = null;
   private isZenMode = false;
@@ -113,6 +115,10 @@ export class OrbitCanvas {
 
   public updateSequences(sequences: Sequence[]): void {
     this.sequences = sequences;
+  }
+
+  public updateOrganic(organic: OrganicState): void {
+    this.organic = organic;
   }
 
   public setSelectedSequence(id: string | null): void {
@@ -389,6 +395,47 @@ export class OrbitCanvas {
     ctx.fillText('180°', cx, cy + labelR);
     ctx.fillText('270°', cx - labelR - 2, cy);
 
+    // 3b. Subtle living Biosphere outer halo arcs (6 equal 60° organic sectors)
+    if (this.organic && this.organic.enabled) {
+      const bioRadius = minDim * 0.383;
+      const sectorSpan = (Math.PI * 2) / ORGANIC_CATALOG.length;
+      ctx.lineCap = 'round';
+      for (let idx = 0; idx < ORGANIC_CATALOG.length; idx++) {
+        const meta = ORGANIC_CATALOG[idx];
+        const lvl = this.organic.levels[meta.id] ?? 0;
+        if (lvl <= 0.005) continue;
+        const eff = Math.min(1, lvl * (0.35 + 0.65 * this.organic.master));
+        const breath = this.prefersReducedMotion
+          ? 1
+          : 0.8 + 0.2 * Math.sin((frameNow / 1000) * meta.breathHz * Math.PI * 2 * 4 + idx);
+        const centerAngle = -Math.PI * 0.5 + idx * sectorSpan + sectorSpan * 0.5;
+        const halfArc = sectorSpan * 0.38 * (0.28 + 0.72 * lvl);
+
+        // Soft outer bioluminescent glow arc
+        ctx.strokeStyle = this.hexToRgba(meta.color, (0.08 + eff * 0.14) * breath);
+        ctx.lineWidth = 4.5 + eff * 3.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, bioRadius, centerAngle - halfArc, centerAngle + halfArc);
+        ctx.stroke();
+
+        // Crisp inner luminous arc
+        ctx.strokeStyle = this.hexToRgba(meta.color, (0.32 + eff * 0.52) * breath);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, bioRadius, centerAngle - halfArc, centerAngle + halfArc);
+        ctx.stroke();
+
+        // Spore dot at arc midpoint
+        const sx = cx + Math.cos(centerAngle) * bioRadius;
+        const sy = cy + Math.sin(centerAngle) * bioRadius;
+        ctx.fillStyle = this.hexToRgba(meta.color, (0.55 + eff * 0.4) * breath);
+        ctx.beginPath();
+        ctx.arc(sx, sy, 1.8 + eff * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.lineCap = 'butt';
+    }
+
     // 4. Harmonic Constellation Chord Lines (connecting simultaneously triggered beat nodes)
     const now = performance.now();
     this.chordEdges = this.chordEdges.filter((e) => now - e.bornAt < e.durationMs);
@@ -561,8 +608,13 @@ export class OrbitCanvas {
     // 7. Central Acoustic Waveform Star Core (clickable Play All / Stop toggle)
     const waveRadius = Math.max(18, minDim * 0.068);
     const coreHovered = this.hoverTarget?.kind === 'core';
+    const anyBioLive = Boolean(
+      this.organic?.enabled &&
+        ORGANIC_CATALOG.some((m) => (this.organic!.levels[m.id] ?? 0) > 0.005)
+    );
+    const isCoreActive = anyPlaying || anyBioLive;
 
-    if (waveform && waveform.length > 0 && (anyPlaying || audioEnergy > 0.015)) {
+    if (waveform && waveform.length > 0 && (isCoreActive || audioEnergy > 0.015)) {
       const points = 64;
       const step = Math.floor(waveform.length / points);
       ctx.strokeStyle = 'rgba(154, 213, 216, 0.55)';
@@ -585,7 +637,7 @@ export class OrbitCanvas {
     // Core reticle rings
     ctx.strokeStyle = coreHovered
       ? 'rgba(232, 207, 160, 0.8)'
-      : anyPlaying
+      : isCoreActive
         ? 'rgba(232, 207, 160, 0.52)'
         : 'rgba(232, 224, 210, 0.26)';
     ctx.lineWidth = coreHovered ? 1.2 : 0.9;
@@ -593,16 +645,16 @@ export class OrbitCanvas {
     ctx.arc(cx, cy, waveRadius * 0.68, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.fillStyle = anyPlaying ? 'rgba(232, 207, 160, 0.14)' : 'rgba(242, 237, 228, 0.03)';
+    ctx.fillStyle = isCoreActive ? 'rgba(232, 207, 160, 0.14)' : 'rgba(242, 237, 228, 0.03)';
     ctx.fill();
 
     // Subtle play triangle or stop square inside Star Core
     ctx.fillStyle = coreHovered
       ? '#faf6ee'
-      : anyPlaying
+      : isCoreActive
         ? 'rgba(232, 207, 160, 0.88)'
         : 'rgba(232, 224, 210, 0.45)';
-    if (anyPlaying) {
+    if (isCoreActive) {
       ctx.fillRect(cx - 3.2, cy - 3.2, 6.4, 6.4);
     } else {
       ctx.beginPath();

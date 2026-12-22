@@ -1234,6 +1234,18 @@ export class Store {
     this.emit();
   }
 
+  public setOrganicEnabled(enabled: boolean): void {
+    if (this.state.organic.enabled === enabled) return;
+    this.state = {
+      ...this.state,
+      organic: {
+        ...this.state.organic,
+        enabled,
+      },
+    };
+    this.emit();
+  }
+
   public setOrganicMaster(val: number): void {
     const clamped = Math.max(0, Math.min(1, val));
     this.state = {
@@ -1289,6 +1301,42 @@ export class Store {
       };
       this.emit();
     }
+  }
+
+  public applyOrganicMood(levels: Record<OrganicSoundId, number>): void {
+    const nextLevels = { ...this.state.organic.levels };
+    for (const id of ORGANIC_SOUND_IDS) {
+      const clamped = Math.max(0, Math.min(1, levels[id] ?? 0));
+      nextLevels[id] = clamped;
+      if (clamped > 0.005) {
+        this.lastOrganicLevels[id] = clamped;
+      }
+    }
+    this.state = {
+      ...this.state,
+      organic: {
+        ...this.state.organic,
+        enabled: true,
+        levels: nextLevels,
+      },
+    };
+    this.emit();
+  }
+
+  public clearOrganicLevels(): void {
+    const zeroLevels = { ...this.state.organic.levels };
+    for (const id of ORGANIC_SOUND_IDS) {
+      zeroLevels[id] = 0;
+    }
+    this.state = {
+      ...this.state,
+      organic: {
+        ...this.state.organic,
+        enabled: false,
+        levels: zeroLevels,
+      },
+    };
+    this.emit();
   }
 
   public loadPreset(presetId: string): void {

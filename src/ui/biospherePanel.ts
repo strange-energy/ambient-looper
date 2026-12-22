@@ -1,5 +1,5 @@
 import { ORGANIC_CATALOG, type OrganicMetadata } from '../audio/organic';
-import type { OrganicSoundId, OrganicState } from '../types';
+import { ORGANIC_SOUND_IDS, type OrganicSoundId, type OrganicState } from '../types';
 import { icons, organicSigils } from './icons';
 
 export interface BiosphereCallbacks {
@@ -8,31 +8,70 @@ export interface BiosphereCallbacks {
   onSetReverb: (val: number) => void;
   onToggleSound: (id: OrganicSoundId) => void;
   onSetLevel: (id: OrganicSoundId, val: number) => void;
+  onClose: () => void;
+  onApplyMood: (levels: Record<OrganicSoundId, number>, label: string) => void;
+  onClearAll: () => void;
 }
 
-interface CapsuleRefs {
+interface BiomeMood {
+  id: string;
+  label: string;
+  title: string;
+  levels: Record<OrganicSoundId, number>;
+}
+
+const BIOME_MOODS: readonly BiomeMood[] = [
+  {
+    id: 'dawn',
+    label: 'Dawn',
+    title: 'Birds, brook & breeze',
+    levels: { birds: 0.56, rain: 0, brook: 0.44, wind: 0.28, waves: 0, crickets: 0 },
+  },
+  {
+    id: 'rain',
+    label: 'Rain',
+    title: 'Canopy rain & mist',
+    levels: { birds: 0, rain: 0.68, brook: 0.24, wind: 0.34, waves: 0, crickets: 0 },
+  },
+  {
+    id: 'tide',
+    label: 'Tide',
+    title: 'Ocean surf & night field',
+    levels: { birds: 0, rain: 0, brook: 0, wind: 0.26, waves: 0.62, crickets: 0.42 },
+  },
+];
+
+interface RibbonRefs {
   meta: OrganicMetadata;
   el: HTMLElement;
   orbBtn: HTMLButtonElement;
   valEl: HTMLElement;
-  sliderHit: HTMLElement;
-  fillEl: HTMLElement;
-  beadEl: HTMLElement;
+  washEl: HTMLElement;
+  barFillEl: HTMLElement;
 }
 
+/**
+ * Right-Side Biosphere Wing featuring 6 full-width bioluminescent drag-ribbons,
+ * curated biome mood presets, and dedicated atmosphere bus controls.
+ */
 export class BiospherePanel {
   public readonly el: HTMLElement;
   private callbacks: BiosphereCallbacks;
   private countEl!: HTMLElement;
   private powerBtn!: HTMLButtonElement;
   private masterSlider!: HTMLInputElement;
+  private masterValEl!: HTMLElement;
   private reverbSlider!: HTMLInputElement;
-  private capsules = new Map<OrganicSoundId, CapsuleRefs>();
+  private reverbValEl!: HTMLElement;
+  private moodBtns = new Map<string, HTMLButtonElement>();
+  private clearBtn!: HTMLButtonElement;
+  private ribbons = new Map<OrganicSoundId, RibbonRefs>();
   private latestOrganic: OrganicState | null = null;
 
   constructor(callbacks: BiosphereCallbacks) {
     this.callbacks = callbacks;
     this.el = document.createElement('section');
+    this.el.id = 'biosphere-panel';
     this.el.className = 'biosphere-panel';
     this.el.setAttribute('aria-label', 'Biosphere Organic Layer');
     this.build();
@@ -54,50 +93,8 @@ export class BiospherePanel {
     `;
     this.countEl = titleWrap.querySelector('#bio-live-count')!;
 
-    const controls = document.createElement('div');
-    controls.className = 'bio-head-controls';
-
-    const spaceWrap = document.createElement('label');
-    spaceWrap.className = 'bio-mini-slider-wrap';
-    spaceWrap.dataset.midiScope = 'biosphere';
-    spaceWrap.dataset.midiParam = 'reverbSend';
-    spaceWrap.title = 'Organic layer spatial reverb send';
-    const spaceLbl = document.createElement('span');
-    spaceLbl.textContent = 'SPACE';
-    this.reverbSlider = document.createElement('input');
-    this.reverbSlider.type = 'range';
-    this.reverbSlider.className = 'mini-slider bio-mini-slider';
-    this.reverbSlider.min = '0';
-    this.reverbSlider.max = '1';
-    this.reverbSlider.step = '0.01';
-    this.reverbSlider.value = '0.35';
-    this.reverbSlider.setAttribute('aria-label', 'Biosphere reverb send');
-    this.reverbSlider.addEventListener('input', () => {
-      this.callbacks.onSetReverb(parseFloat(this.reverbSlider.value));
-    });
-    spaceWrap.appendChild(spaceLbl);
-    spaceWrap.appendChild(this.reverbSlider);
-
-    const mixWrap = document.createElement('label');
-    mixWrap.className = 'bio-mini-slider-wrap';
-    mixWrap.dataset.midiScope = 'biosphere';
-    mixWrap.dataset.midiParam = 'master';
-    mixWrap.title = 'Biosphere master mix level';
-    const mixLbl = document.createElement('span');
-    mixLbl.textContent = 'MIX';
-    this.masterSlider = document.createElement('input');
-    this.masterSlider.type = 'range';
-    this.masterSlider.className = 'mini-slider bio-mini-slider';
-    this.masterSlider.min = '0';
-    this.masterSlider.max = '1';
-    this.masterSlider.step = '0.01';
-    this.masterSlider.value = '0.75';
-    this.masterSlider.setAttribute('aria-label', 'Biosphere master level');
-    this.masterSlider.addEventListener('input', () => {
-      this.callbacks.onSetMaster(parseFloat(this.masterSlider.value));
-    });
-    mixWrap.appendChild(mixLbl);
-    mixWrap.appendChild(this.masterSlider);
+    const actions = document.createElement('div');
+    actions.className = 'bio-head-actions';
 
     this.powerBtn = document.createElement('button');
     this.powerBtn.type = 'button';
@@ -105,31 +102,52 @@ export class BiospherePanel {
     this.powerBtn.className = 'bio-power-btn';
     this.powerBtn.textContent = 'OFF';
     this.powerBtn.setAttribute('aria-pressed', 'false');
-    this.powerBtn.title = 'Toggle Biosphere organic layer';
+    this.powerBtn.title = 'Enable / bypass Biosphere';
     this.powerBtn.addEventListener('click', () => this.callbacks.onToggleEnabled());
 
-    controls.appendChild(spaceWrap);
-    controls.appendChild(mixWrap);
-    controls.appendChild(this.powerBtn);
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.id = 'bio-close-btn';
+    closeBtn.className = 'scene-icon-btn';
+    closeBtn.innerHTML = icons.close;
+    closeBtn.title = 'Close Biosphere (B)';
+    closeBtn.setAttribute('aria-label', 'Close Biosphere');
+    closeBtn.addEventListener('click', () => this.callbacks.onClose());
 
+    actions.appendChild(this.powerBtn);
+    actions.appendChild(closeBtn);
     head.appendChild(titleWrap);
-    head.appendChild(controls);
+    head.appendChild(actions);
     this.el.appendChild(head);
 
-    // 2. 3x2 Biosphere Capsule Grid
-    const grid = document.createElement('div');
-    grid.className = 'bio-grid';
+    // 2. 6 Full-Width Bioluminescent Drag-Ribbons
+    const list = document.createElement('div');
+    list.className = 'bio-ribbon-list';
 
     for (const meta of ORGANIC_CATALOG) {
-      const cap = document.createElement('div');
-      cap.className = 'bio-capsule';
-      cap.dataset.organicId = meta.id;
-      cap.dataset.midiScope = 'biosphere';
-      cap.dataset.midiParam = meta.id;
-      cap.style.setProperty('--bio-color', meta.color);
+      const ribbon = document.createElement('div');
+      ribbon.className = 'bio-ribbon';
+      ribbon.dataset.organicId = meta.id;
+      ribbon.dataset.midiScope = 'biosphere';
+      ribbon.dataset.midiParam = meta.id;
+      ribbon.style.setProperty('--bio-color', meta.color);
+      ribbon.setAttribute('role', 'slider');
+      ribbon.setAttribute('tabindex', '0');
+      ribbon.setAttribute('aria-label', `${meta.label} mix level`);
+      ribbon.setAttribute('aria-valuemin', '0');
+      ribbon.setAttribute('aria-valuemax', '100');
+      ribbon.setAttribute('aria-valuenow', '0');
+      ribbon.title = 'Drag to swell · orb toggles';
 
-      const topRow = document.createElement('div');
-      topRow.className = 'bio-cap-top';
+      const washEl = document.createElement('div');
+      washEl.className = 'bio-ribbon-wash';
+      washEl.style.width = '0%';
+      const edgeEl = document.createElement('span');
+      edgeEl.className = 'bio-ribbon-edge';
+      washEl.appendChild(edgeEl);
+
+      const content = document.createElement('div');
+      content.className = 'bio-ribbon-content';
 
       const orbBtn = document.createElement('button');
       orbBtn.type = 'button';
@@ -137,46 +155,37 @@ export class BiospherePanel {
       orbBtn.innerHTML = organicSigils[meta.id];
       orbBtn.setAttribute('aria-pressed', 'false');
       orbBtn.setAttribute('aria-label', `Toggle ${meta.label}`);
-      orbBtn.title = `${meta.label} — ${meta.subtitle} (click to toggle)`;
-      orbBtn.addEventListener('click', () => this.callbacks.onToggleSound(meta.id));
+      orbBtn.title = `Toggle ${meta.label}`;
+      orbBtn.addEventListener('pointerdown', (e) => {
+        if (!document.body.classList.contains('is-midi-learning')) {
+          e.stopPropagation();
+        }
+      });
+      orbBtn.addEventListener('click', (e) => {
+        if (!document.body.classList.contains('is-midi-learning')) {
+          e.stopPropagation();
+          this.callbacks.onToggleSound(meta.id);
+        }
+      });
 
       const labels = document.createElement('div');
-      labels.className = 'bio-cap-labels';
-      labels.innerHTML = `<span class="bio-cap-name">${meta.label}</span><span class="bio-cap-sub">${meta.subtitle}</span>`;
-      labels.addEventListener('click', () => this.callbacks.onToggleSound(meta.id));
+      labels.className = 'bio-ribbon-labels';
+      labels.innerHTML = `<span class="bio-ribbon-name">${meta.label}</span><span class="bio-ribbon-sub">${meta.subtitle}</span>`;
 
       const valEl = document.createElement('span');
-      valEl.className = 'bio-cap-val';
+      valEl.className = 'bio-ribbon-val';
       valEl.textContent = '0%';
 
-      topRow.appendChild(orbBtn);
-      topRow.appendChild(labels);
-      topRow.appendChild(valEl);
+      content.appendChild(orbBtn);
+      content.appendChild(labels);
+      content.appendChild(valEl);
 
-      // Direct pointer-captured horizontal mix bar
-      const sliderHit = document.createElement('div');
-      sliderHit.className = 'bio-fader-hit';
-      sliderHit.setAttribute('role', 'slider');
-      sliderHit.setAttribute('tabindex', '0');
-      sliderHit.setAttribute('aria-label', `${meta.label} mix level`);
-      sliderHit.setAttribute('aria-valuemin', '0');
-      sliderHit.setAttribute('aria-valuemax', '100');
-      sliderHit.setAttribute('aria-valuenow', '0');
-
-      const track = document.createElement('div');
-      track.className = 'bio-fader-track';
-
-      const fillEl = document.createElement('div');
-      fillEl.className = 'bio-fader-fill';
-      fillEl.style.width = '0%';
-
-      const beadEl = document.createElement('div');
-      beadEl.className = 'bio-fader-bead';
-      beadEl.style.left = 'calc(0% - 4px)';
-
-      track.appendChild(fillEl);
-      track.appendChild(beadEl);
-      sliderHit.appendChild(track);
+      const bar = document.createElement('div');
+      bar.className = 'bio-ribbon-bar';
+      const barFillEl = document.createElement('div');
+      barFillEl.className = 'bio-ribbon-bar-fill';
+      barFillEl.style.width = '0%';
+      bar.appendChild(barFillEl);
 
       const applyVal = (next: number) => {
         const clamped = Math.max(0, Math.min(1, Math.round(next * 100) / 100));
@@ -184,28 +193,31 @@ export class BiospherePanel {
       };
 
       const updateFromClientX = (clientX: number) => {
-        const rect = track.getBoundingClientRect();
+        const rect = ribbon.getBoundingClientRect();
         if (rect.width <= 0) return;
         const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
         applyVal(ratio);
       };
 
       let activePointerId: number | null = null;
-      sliderHit.addEventListener('pointerdown', (e) => {
+      ribbon.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
+        if (document.body.classList.contains('is-midi-learning')) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.bio-orb')) return;
         e.preventDefault();
-        sliderHit.focus();
+        ribbon.focus();
         activePointerId = e.pointerId;
         try {
-          sliderHit.setPointerCapture(e.pointerId);
+          ribbon.setPointerCapture(e.pointerId);
         } catch {
           // ignore
         }
-        sliderHit.classList.add('is-dragging');
+        ribbon.classList.add('is-dragging');
         updateFromClientX(e.clientX);
       });
 
-      sliderHit.addEventListener('pointermove', (e) => {
+      ribbon.addEventListener('pointermove', (e) => {
         if (activePointerId !== e.pointerId) return;
         updateFromClientX(e.clientX);
       });
@@ -213,17 +225,17 @@ export class BiospherePanel {
       const endDrag = (e: PointerEvent) => {
         if (activePointerId !== e.pointerId) return;
         activePointerId = null;
-        sliderHit.classList.remove('is-dragging');
+        ribbon.classList.remove('is-dragging');
         try {
-          sliderHit.releasePointerCapture(e.pointerId);
+          ribbon.releasePointerCapture(e.pointerId);
         } catch {
           // ignore
         }
       };
-      sliderHit.addEventListener('pointerup', endDrag);
-      sliderHit.addEventListener('pointercancel', endDrag);
+      ribbon.addEventListener('pointerup', endDrag);
+      ribbon.addEventListener('pointercancel', endDrag);
 
-      sliderHit.addEventListener('keydown', (e) => {
+      ribbon.addEventListener('keydown', (e) => {
         const cur = this.latestOrganic?.levels[meta.id] ?? 0;
         const step = 0.04;
         if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
@@ -238,37 +250,147 @@ export class BiospherePanel {
         } else if (e.key === 'End') {
           e.preventDefault();
           applyVal(1);
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.callbacks.onToggleSound(meta.id);
         }
       });
 
-      cap.appendChild(topRow);
-      cap.appendChild(sliderHit);
-      grid.appendChild(cap);
+      ribbon.appendChild(washEl);
+      ribbon.appendChild(content);
+      ribbon.appendChild(bar);
+      list.appendChild(ribbon);
 
-      this.capsules.set(meta.id, {
+      this.ribbons.set(meta.id, {
         meta,
-        el: cap,
+        el: ribbon,
         orbBtn,
         valEl,
-        sliderHit,
-        fillEl,
-        beadEl,
+        washEl,
+        barFillEl,
       });
     }
 
-    this.el.appendChild(grid);
+    this.el.appendChild(list);
+
+    // 3. Curated Biome Moods Row
+    const moodsWrap = document.createElement('div');
+    moodsWrap.className = 'bio-moods';
+    moodsWrap.setAttribute('role', 'group');
+    moodsWrap.setAttribute('aria-label', 'Biome mood presets');
+
+    this.moodBtns.clear();
+    for (const mood of BIOME_MOODS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bio-mood-btn';
+      btn.dataset.moodId = mood.id;
+      btn.textContent = mood.label;
+      btn.title = mood.title;
+      btn.addEventListener('click', () => this.callbacks.onApplyMood(mood.levels, mood.label));
+      this.moodBtns.set(mood.id, btn);
+      moodsWrap.appendChild(btn);
+    }
+
+    this.clearBtn = document.createElement('button');
+    this.clearBtn.type = 'button';
+    this.clearBtn.className = 'bio-mood-btn is-clear';
+    this.clearBtn.textContent = 'Clear';
+    this.clearBtn.title = 'Silence all layers';
+    this.clearBtn.addEventListener('click', () => this.callbacks.onClearAll());
+    moodsWrap.appendChild(this.clearBtn);
+
+    this.el.appendChild(moodsWrap);
+
+    // 4. Atmospheric Bus Footer
+    const bus = document.createElement('div');
+    bus.className = 'bio-bus';
+
+    // Atmosphere Mix
+    const mixRow = document.createElement('label');
+    mixRow.className = 'bio-bus-row';
+    mixRow.dataset.midiScope = 'biosphere';
+    mixRow.dataset.midiParam = 'master';
+    mixRow.title = 'Biosphere master level';
+
+    const mixHead = document.createElement('div');
+    mixHead.className = 'bio-bus-head';
+    const mixLbl = document.createElement('span');
+    mixLbl.textContent = 'ATMOSPHERE MIX';
+    this.masterValEl = document.createElement('span');
+    this.masterValEl.className = 'bio-bus-val';
+    this.masterValEl.textContent = '75%';
+    mixHead.appendChild(mixLbl);
+    mixHead.appendChild(this.masterValEl);
+
+    this.masterSlider = document.createElement('input');
+    this.masterSlider.type = 'range';
+    this.masterSlider.className = 'mini-slider';
+    this.masterSlider.min = '0';
+    this.masterSlider.max = '1';
+    this.masterSlider.step = '0.01';
+    this.masterSlider.value = '0.75';
+    this.masterSlider.setAttribute('aria-label', 'Atmosphere master level');
+    this.masterSlider.addEventListener('input', () => {
+      const v = parseFloat(this.masterSlider.value);
+      this.masterValEl.textContent = `${Math.round(v * 100)}%`;
+      this.callbacks.onSetMaster(v);
+    });
+    mixRow.appendChild(mixHead);
+    mixRow.appendChild(this.masterSlider);
+
+    // Hall Space Send
+    const spaceRow = document.createElement('label');
+    spaceRow.className = 'bio-bus-row';
+    spaceRow.dataset.midiScope = 'biosphere';
+    spaceRow.dataset.midiParam = 'reverbSend';
+    spaceRow.title = 'Biosphere reverb send';
+
+    const spaceHead = document.createElement('div');
+    spaceHead.className = 'bio-bus-head';
+    const spaceLbl = document.createElement('span');
+    spaceLbl.textContent = 'HALL SPACE';
+    this.reverbValEl = document.createElement('span');
+    this.reverbValEl.className = 'bio-bus-val';
+    this.reverbValEl.textContent = '35%';
+    spaceHead.appendChild(spaceLbl);
+    spaceHead.appendChild(this.reverbValEl);
+
+    this.reverbSlider = document.createElement('input');
+    this.reverbSlider.type = 'range';
+    this.reverbSlider.className = 'mini-slider';
+    this.reverbSlider.min = '0';
+    this.reverbSlider.max = '1';
+    this.reverbSlider.step = '0.01';
+    this.reverbSlider.value = '0.35';
+    this.reverbSlider.setAttribute('aria-label', 'Biosphere hall space reverb send');
+    this.reverbSlider.addEventListener('input', () => {
+      const v = parseFloat(this.reverbSlider.value);
+      this.reverbValEl.textContent = `${Math.round(v * 100)}%`;
+      this.callbacks.onSetReverb(v);
+    });
+    spaceRow.appendChild(spaceHead);
+    spaceRow.appendChild(this.reverbSlider);
+
+    bus.appendChild(mixRow);
+    bus.appendChild(spaceRow);
+    this.el.appendChild(bus);
   }
 
   public sync(organic: OrganicState, loadingIds: Set<OrganicSoundId>): void {
     this.latestOrganic = organic;
 
     this.masterSlider.value = String(organic.master);
+    this.masterValEl.textContent = `${Math.round(organic.master * 100)}%`;
     this.reverbSlider.value = String(organic.reverbSend);
+    this.reverbValEl.textContent = `${Math.round(organic.reverbSend * 100)}%`;
 
     let liveCount = 0;
-    for (const ref of this.capsules.values()) {
+    let anyAboveZero = false;
+    for (const ref of this.ribbons.values()) {
       const lvl = organic.levels[ref.meta.id] ?? 0;
       const pct = Math.round(lvl * 100);
+      if (lvl > 0.005) anyAboveZero = true;
       const isLive = organic.enabled && lvl > 0.005;
       const isLoading = loadingIds.has(ref.meta.id);
       if (isLive) liveCount++;
@@ -276,12 +398,24 @@ export class BiospherePanel {
       ref.el.classList.toggle('is-active', isLive);
       ref.el.classList.toggle('is-armed', !organic.enabled && lvl > 0.005);
       ref.el.classList.toggle('is-loading', isLoading);
+      ref.el.setAttribute('aria-valuenow', String(pct));
       ref.orbBtn.setAttribute('aria-pressed', isLive ? 'true' : 'false');
       ref.valEl.textContent = `${pct}%`;
-      ref.fillEl.style.width = `${pct}%`;
-      ref.beadEl.style.left = `calc(${pct}% - 4px)`;
-      ref.sliderHit.setAttribute('aria-valuenow', String(pct));
+      ref.washEl.style.width = `${pct}%`;
+      ref.barFillEl.style.width = `${pct}%`;
     }
+
+    for (const mood of BIOME_MOODS) {
+      const btn = this.moodBtns.get(mood.id);
+      if (!btn) continue;
+      const matches =
+        organic.enabled &&
+        ORGANIC_SOUND_IDS.every((id) => Math.abs((organic.levels[id] ?? 0) - mood.levels[id]) <= 0.03);
+      btn.classList.toggle('is-active', matches);
+      btn.setAttribute('aria-pressed', matches ? 'true' : 'false');
+    }
+
+    this.clearBtn.disabled = !anyAboveZero;
 
     this.el.classList.toggle('is-live', organic.enabled && liveCount > 0);
     this.countEl.textContent = `${liveCount} / ${ORGANIC_CATALOG.length} LIVE`;

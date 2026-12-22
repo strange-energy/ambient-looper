@@ -2,7 +2,7 @@ import { loadSampleFile } from '../audio/samples';
 import { SYNTH_CATALOG } from '../audio/synths';
 import { countActivePulses } from '../music/euclidean';
 import { ALL_NOTES, SCALES, isNoteInScale } from '../music/scales';
-import { computeSpreadBounds, driftTargetKey, getDriftParamMeta } from '../state/driftMeta';
+import { computeSpreadBounds, driftTargetKey } from '../state/driftMeta';
 import {
   BEAT_LENGTHS,
   EVOLVE_RATES,
@@ -512,6 +512,7 @@ export class SculptorPanel {
     triggerBtn.type = 'button';
     triggerBtn.className = `sculptor-pill-btn ${seq.isPlaying ? 'is-active' : ''}`;
     triggerBtn.innerHTML = `${seq.isPlaying ? icons.stop : icons.play}<span>${seq.isPlaying ? 'Halt' : 'Trigger'}</span>`;
+    triggerBtn.title = 'Play / stop this channel';
     triggerBtn.setAttribute('aria-pressed', seq.isPlaying ? 'true' : 'false');
     triggerBtn.addEventListener('click', () => this.callbacks.onTogglePlay(seq.id));
 
@@ -519,6 +520,7 @@ export class SculptorPanel {
     previewBtn.type = 'button';
     previewBtn.className = 'preview-btn';
     previewBtn.innerHTML = `${icons.audition}<span>Preview</span>`;
+    previewBtn.title = 'Audition sound once';
     previewBtn.setAttribute('aria-label', 'Preview tone');
     previewBtn.addEventListener('click', () => this.callbacks.onAudition(seq));
 
@@ -584,7 +586,7 @@ export class SculptorPanel {
 
       if (slot.kind === 'synth') {
         const meta = SYNTH_CATALOG.find((m) => m.id === slot.voice)!;
-        padBtn.title = `${meta.label} — ${meta.shortDesc}`;
+        padBtn.title = meta.shortDesc;
         padBtn.innerHTML = `<span class="sigil-glyph">${voiceSigils[slot.voice]}</span><span class="sigil-name">${meta.label}</span>`;
         padBtn.addEventListener('click', () => {
           const wasPlaying = seq.isPlaying;
@@ -601,7 +603,7 @@ export class SculptorPanel {
           }
         });
       } else if (slot.kind === 'sample') {
-        padBtn.title = `External sample: ${slot.sampleName} (click to assign, drop file to replace)`;
+        padBtn.title = `External: ${slot.sampleName}`;
         padBtn.innerHTML = `<span class="sigil-glyph">${icons.samplePort}</span><span class="sigil-name">${this.escapeHtml(slot.sampleName)}</span>`;
         padBtn.addEventListener('click', () => {
           const wasPlaying = seq.isPlaying;
@@ -617,7 +619,7 @@ export class SculptorPanel {
         });
       } else {
         const defMeta = SYNTH_CATALOG.find((m) => m.id === slot.defaultVoice);
-        padBtn.title = `Empty slot (replaces ${defMeta?.label ?? 'synth'}) — click or drop .wav/.mp3`;
+        padBtn.title = `Load .wav/.mp3 (${defMeta?.label ?? 'empty'})`;
         padBtn.innerHTML = `<span class="sigil-glyph">${icons.upload}</span><span class="sigil-name">Drop / Load</span>`;
         padBtn.addEventListener('click', () => {
           this.pendingSlotIndex = slot.index;
@@ -637,9 +639,7 @@ export class SculptorPanel {
         clearBtn.className = 'slot-mini-btn';
         clearBtn.innerHTML = icons.close;
         clearBtn.title =
-          slot.kind === 'synth'
-            ? 'Clear sound slot for external sample'
-            : 'Clear external sample';
+          slot.kind === 'synth' ? 'Clear slot for sample' : 'Clear external sample';
         clearBtn.setAttribute('aria-label', `Clear slot ${slot.index + 1}`);
         clearBtn.addEventListener('click', (e) => {
           e.stopPropagation();
@@ -687,6 +687,7 @@ export class SculptorPanel {
       btn.type = 'button';
       btn.className = `len-pill ${isCurrent ? 'is-active' : ''}`;
       btn.textContent = String(len);
+      btn.title = `${len}-beat loop length`;
       btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
       btn.setAttribute('aria-label', `${len} ${len === 1 ? 'beat' : 'beats'}`);
       btn.addEventListener('click', () => this.callbacks.onSetLength(seq.id, len));
@@ -710,6 +711,7 @@ export class SculptorPanel {
       dec.type = 'button';
       dec.className = 'pitch-step-btn';
       dec.textContent = '‹';
+      dec.title = 'Step note down';
       dec.setAttribute('aria-label', 'Lower pitch');
       dec.disabled = st <= -12;
       dec.addEventListener('click', () => {
@@ -721,6 +723,7 @@ export class SculptorPanel {
 
       const select = document.createElement('select');
       select.className = 'pitch-select';
+      select.title = 'Channel anchor pitch';
       select.setAttribute('aria-label', 'Sample semitones');
       for (let s = -12; s <= 12; s++) {
         const opt = document.createElement('option');
@@ -740,6 +743,7 @@ export class SculptorPanel {
       inc.type = 'button';
       inc.className = 'pitch-step-btn';
       inc.textContent = '›';
+      inc.title = 'Step note up';
       inc.setAttribute('aria-label', 'Raise pitch');
       inc.disabled = st >= 12;
       inc.addEventListener('click', () => {
@@ -761,7 +765,7 @@ export class SculptorPanel {
       pitchDriftBtn.dataset.driftScope = 'channel';
       pitchDriftBtn.dataset.driftParam = 'pitch';
       pitchDriftBtn.innerHTML = icons.drift;
-      pitchDriftBtn.title = 'Attach or edit Pitch Drift';
+      pitchDriftBtn.title = 'Attach Pitch Drift';
       pitchDriftBtn.setAttribute('aria-label', 'Attach Pitch Drift');
       pitchDriftBtn.addEventListener('click', () =>
         this.callbacks.onQuickAttachDrift({ scope: 'channel', seqId: seq.id, param: 'pitch' })
@@ -794,11 +798,13 @@ export class SculptorPanel {
       dec.type = 'button';
       dec.className = 'pitch-step-btn';
       dec.textContent = '‹';
+      dec.title = 'Step note down';
       dec.setAttribute('aria-label', 'Previous scale note');
       dec.addEventListener('click', () => stepInScale(-1));
 
       const select = document.createElement('select');
       select.className = 'pitch-select';
+      select.title = 'Channel anchor pitch';
       select.setAttribute('aria-label', 'Sequence note');
 
       const inGrp = document.createElement('optgroup');
@@ -837,6 +843,7 @@ export class SculptorPanel {
       inc.type = 'button';
       inc.className = 'pitch-step-btn';
       inc.textContent = '›';
+      inc.title = 'Step note up';
       inc.setAttribute('aria-label', 'Next scale note');
       inc.addEventListener('click', () => stepInScale(1));
 
@@ -852,7 +859,7 @@ export class SculptorPanel {
       pitchDriftBtn.dataset.driftScope = 'channel';
       pitchDriftBtn.dataset.driftParam = 'pitch';
       pitchDriftBtn.innerHTML = icons.drift;
-      pitchDriftBtn.title = 'Attach or edit Pitch Drift';
+      pitchDriftBtn.title = 'Attach Pitch Drift';
       pitchDriftBtn.setAttribute('aria-label', 'Attach Pitch Drift');
       pitchDriftBtn.addEventListener('click', () =>
         this.callbacks.onQuickAttachDrift({ scope: 'channel', seqId: seq.id, param: 'pitch' })
@@ -886,6 +893,7 @@ export class SculptorPanel {
       if (i % 4 === 0 && i > 0) btn.classList.add('is-bar-start');
       if (seq.steps[i]) btn.classList.add('is-active');
       btn.setAttribute('aria-pressed', seq.steps[i] ? 'true' : 'false');
+      btn.title = `Toggle beat ${i + 1}`;
       btn.setAttribute('aria-label', `Beat ${i + 1} of ${seq.length}`);
 
       const num = document.createElement('span');
@@ -916,6 +924,7 @@ export class SculptorPanel {
     fieldTabBtn.type = 'button';
     fieldTabBtn.className = `fx-tab-btn ${this.fxTab === 'field' ? 'is-active' : ''}`;
     fieldTabBtn.textContent = 'FIELD';
+    fieldTabBtn.title = 'Mix, tone & FX';
     fieldTabBtn.setAttribute('aria-pressed', this.fxTab === 'field' ? 'true' : 'false');
     fieldTabBtn.addEventListener('click', () => {
       if (this.fxTab === 'field') return;
@@ -926,6 +935,7 @@ export class SculptorPanel {
     const evolveTabBtn = document.createElement('button');
     evolveTabBtn.type = 'button';
     evolveTabBtn.className = `fx-tab-btn ${this.fxTab === 'evolve' ? 'is-active' : ''}`;
+    evolveTabBtn.title = 'Chance, LFOs & rhythm';
     evolveTabBtn.setAttribute('aria-pressed', this.fxTab === 'evolve' ? 'true' : 'false');
     const tabDot = document.createElement('span');
     tabDot.className = `fx-tab-dot ${this.hasGenerativeActive(seq) ? 'is-active' : ''}`;
@@ -999,7 +1009,7 @@ export class SculptorPanel {
       panWrap.className = 'pan-balance';
       panWrap.dataset.driftScope = 'channel';
       panWrap.dataset.driftParam = 'pan';
-      panWrap.title = `${getDriftParamMeta({ scope: 'channel', seqId: seq.id, param: 'pan' }).label} (Right-click or Alt+Click to attach Drift)`;
+      panWrap.title = 'Stereo pan · Right-click to drift';
       const panHead = document.createElement('div');
       panHead.className = 'pan-head';
       const panLabel = document.createElement('span');
@@ -1071,6 +1081,7 @@ export class SculptorPanel {
         rBtn.type = 'button';
         rBtn.className = `sync-pill ${isCur ? 'is-active' : ''}`;
         rBtn.textContent = rate;
+        rBtn.title = `Stutter rate ${rate}`;
         rBtn.setAttribute('aria-pressed', isCur ? 'true' : 'false');
         rBtn.setAttribute('aria-label', `Stutter LFO ${rate}`);
         rBtn.addEventListener('click', () =>
@@ -1098,17 +1109,17 @@ export class SculptorPanel {
       const chanceFader = this.makeCapillaryFader('Chance', 'triggerProb', seq.triggerProb, 0, 1, (v) =>
         this.callbacks.onUpdate(seq.id, { triggerProb: v })
       );
-      chanceFader.title = 'Chance each beat plays — lower values add breathing space';
+      chanceFader.title = 'Beat trigger chance';
       evolveBank.appendChild(chanceFader);
       const toneLfoFader = this.makeCapillaryFader('Tone LFO', 'toneDrift', seq.toneDrift, 0, 1, (v) =>
         this.callbacks.onUpdate(seq.id, { toneDrift: v })
       );
-      toneLfoFader.title = 'Slowly sweeps filter brightness back and forth';
+      toneLfoFader.title = 'Slow filter sweep';
       evolveBank.appendChild(toneLfoFader);
       const panLfoFader = this.makeCapillaryFader('Pan LFO', 'panDrift', seq.panDrift, 0, 1, (v) =>
         this.callbacks.onUpdate(seq.id, { panDrift: v })
       );
-      panLfoFader.title = 'Slowly drifts sound left and right in stereo';
+      panLfoFader.title = 'Slow stereo drift';
       evolveBank.appendChild(panLfoFader);
 
       const summaryEl = document.createElement('div');
@@ -1127,7 +1138,6 @@ export class SculptorPanel {
 
       const eucCard = document.createElement('div');
       eucCard.className = 'evolve-card';
-      eucCard.title = 'Evenly distributes active beats around the loop (Euclidean rhythm)';
       const eucHead = document.createElement('div');
       eucHead.className = 'block-label';
       const eucTitle = document.createElement('span');
@@ -1149,7 +1159,7 @@ export class SculptorPanel {
       decPulseBtn.type = 'button';
       decPulseBtn.className = 'euc-btn';
       decPulseBtn.textContent = '−';
-      decPulseBtn.title = 'Fewer Euclidean pulses';
+      decPulseBtn.title = 'Fewer beats';
       decPulseBtn.setAttribute('aria-label', 'Decrease Euclidean pulses');
       decPulseBtn.addEventListener('click', () => {
         const curSeq = this.seq;
@@ -1168,7 +1178,7 @@ export class SculptorPanel {
       incPulseBtn.type = 'button';
       incPulseBtn.className = 'euc-btn';
       incPulseBtn.textContent = '+';
-      incPulseBtn.title = 'More Euclidean pulses';
+      incPulseBtn.title = 'More beats';
       incPulseBtn.setAttribute('aria-label', 'Increase Euclidean pulses');
       incPulseBtn.addEventListener('click', () => {
         const curSeq = this.seq;
@@ -1186,7 +1196,7 @@ export class SculptorPanel {
       rotLeftBtn.type = 'button';
       rotLeftBtn.className = 'euc-action-btn';
       rotLeftBtn.textContent = '↶';
-      rotLeftBtn.title = 'Shift beats left';
+      rotLeftBtn.title = 'Rotate pattern left';
       rotLeftBtn.setAttribute('aria-label', 'Shift beats left');
       rotLeftBtn.addEventListener('click', () => this.callbacks.onRotateSteps(seq.id, -1));
 
@@ -1194,7 +1204,7 @@ export class SculptorPanel {
       rotRightBtn.type = 'button';
       rotRightBtn.className = 'euc-action-btn';
       rotRightBtn.textContent = '↷';
-      rotRightBtn.title = 'Shift beats right';
+      rotRightBtn.title = 'Rotate pattern right';
       rotRightBtn.setAttribute('aria-label', 'Shift beats right');
       rotRightBtn.addEventListener('click', () => this.callbacks.onRotateSteps(seq.id, 1));
 
@@ -1202,7 +1212,7 @@ export class SculptorPanel {
       mutateBtn.type = 'button';
       mutateBtn.className = 'euc-action-btn is-mutate';
       mutateBtn.textContent = 'Mutate';
-      mutateBtn.title = 'Generate a new variation of the beat pattern now';
+      mutateBtn.title = 'Mutate beat pattern';
       mutateBtn.setAttribute('aria-label', 'Mutate pattern now');
       mutateBtn.addEventListener('click', () => {
         this.callbacks.onEvolveNow(seq.id);
@@ -1219,7 +1229,6 @@ export class SculptorPanel {
 
       const autoCard = document.createElement('div');
       autoCard.className = 'evolve-card';
-      autoCard.title = 'Automatically mutates the beat pattern every N loop cycles while playing';
       const autoHead = document.createElement('div');
       autoHead.className = 'block-label';
       const autoTitle = document.createElement('span');
@@ -1245,9 +1254,7 @@ export class SculptorPanel {
           rate === 0 ? 'Auto-mutate off' : `Auto-mutate every ${rate} loops`
         );
         eBtn.title =
-          rate === 0
-            ? 'Keep fixed rhythm'
-            : `Automatically mutates the beat pattern every ${rate} loop cycles while playing`;
+          rate === 0 ? 'Manual rhythm' : `Auto-mutate every ${rate} loops`;
         eBtn.addEventListener('click', () =>
           this.callbacks.onUpdate(seq.id, { evolveEvery: rate })
         );
@@ -1286,7 +1293,7 @@ export class SculptorPanel {
     wrap.className = 'capillary-fader';
     wrap.dataset.driftScope = 'channel';
     wrap.dataset.driftParam = key;
-    wrap.title = `${label} — Drag to shape · Right-click or Alt+Click to attach Drift`;
+    wrap.title = `${label} · Right-click to drift`;
 
     const valEl = document.createElement('span');
     valEl.className = 'capillary-val';

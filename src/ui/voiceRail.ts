@@ -55,6 +55,7 @@ export class VoiceRail {
     addBtn.type = 'button';
     addBtn.className = 'manifest-btn';
     addBtn.id = 'add-seq-btn';
+    addBtn.title = 'Add new sequence channel';
     addBtn.innerHTML = `${icons.plus}<span>Add Channel</span><span class="add-seq-badge">4B</span>`;
     addBtn.addEventListener('click', () => this.callbacks.onAddSequence());
 
@@ -152,7 +153,7 @@ export class VoiceRail {
       playBtn.type = 'button';
       playBtn.className = `seq-play-btn ${seq.isPlaying ? 'is-playing' : ''}`;
       playBtn.innerHTML = seq.isPlaying ? icons.stop : icons.play;
-      playBtn.title = seq.isPlaying ? 'Stop channel' : 'Play channel independently';
+      playBtn.title = seq.isPlaying ? 'Stop channel' : 'Play channel';
       playBtn.setAttribute('aria-pressed', seq.isPlaying ? 'true' : 'false');
       playBtn.setAttribute('aria-label', seq.isPlaying ? 'Stop sequence' : 'Play sequence');
       playBtn.addEventListener('click', () => this.callbacks.onTogglePlay(seq.id));
@@ -219,14 +220,14 @@ export class VoiceRail {
         driftTag.className = 'blade-tag is-drift-badge';
         driftTag.textContent =
           onlyPatch.target.param === 'pitch' ? `~${onlyPatch.every}×` : '~1';
-        driftTag.title = `Drift active on ${getDriftParamMeta(onlyPatch.target).label} (every ${onlyPatch.every}×)`;
+        driftTag.title = `Drift: ${getDriftParamMeta(onlyPatch.target).label} (${onlyPatch.every}×)`;
         tagsRow.appendChild(driftTag);
       } else if (activeChannelPatches.length > 1) {
         const driftTag = document.createElement('span');
         driftTag.className = 'blade-tag is-drift-badge';
         driftTag.textContent = `~${activeChannelPatches.length}`;
         const labels = activeChannelPatches.map((p) => getDriftParamMeta(p.target).label).join(', ');
-        driftTag.title = `Drift active on: ${labels}`;
+        driftTag.title = `Drift: ${labels}`;
         tagsRow.appendChild(driftTag);
       }
 
@@ -234,7 +235,7 @@ export class VoiceRail {
         const probTag = document.createElement('span');
         probTag.className = 'blade-tag is-gen-badge';
         probTag.textContent = `${Math.round(seq.triggerProb * 100)}%`;
-        probTag.title = `Trigger probability: ${Math.round(seq.triggerProb * 100)}%`;
+        probTag.title = `Chance ${Math.round(seq.triggerProb * 100)}%`;
         tagsRow.appendChild(probTag);
       }
 
@@ -242,7 +243,7 @@ export class VoiceRail {
         const evoTag = document.createElement('span');
         evoTag.className = 'blade-tag is-gen-badge';
         evoTag.textContent = `⟳${seq.evolveEvery}C`;
-        evoTag.title = `Auto-evolve pattern every ${seq.evolveEvery} cycles`;
+        evoTag.title = `Mutates every ${seq.evolveEvery} loops`;
         tagsRow.appendChild(evoTag);
       }
 
@@ -250,7 +251,7 @@ export class VoiceRail {
         const lfoTag = document.createElement('span');
         lfoTag.className = 'blade-tag is-gen-badge';
         lfoTag.textContent = 'LFO';
-        lfoTag.title = `Organic LFO drift — Tone ${Math.round(seq.toneDrift * 100)}%, Pan ${Math.round(seq.panDrift * 100)}%`;
+        lfoTag.title = `LFO Tone ${Math.round(seq.toneDrift * 100)}% · Pan ${Math.round(seq.panDrift * 100)}%`;
         tagsRow.appendChild(lfoTag);
       }
 

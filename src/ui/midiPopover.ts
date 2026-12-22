@@ -54,6 +54,7 @@ export class MidiPopover {
     this.connectBtn.type = 'button';
     this.connectBtn.className = 'scene-chip-btn';
     this.connectBtn.textContent = 'Connect';
+    this.connectBtn.title = 'Connect MIDI controller';
     this.connectBtn.addEventListener('click', () => this.cb.onConnect());
 
     this.learnBtn = document.createElement('button');
@@ -61,6 +62,7 @@ export class MidiPopover {
     this.learnBtn.id = 'midi-learn-btn';
     this.learnBtn.className = 'scene-chip-btn is-accent';
     this.learnBtn.textContent = '+ Learn';
+    this.learnBtn.title = 'Bind hardware knob or fader';
     this.learnBtn.addEventListener('click', () => this.cb.onToggleLearn());
 
     actions.appendChild(this.connectBtn);
@@ -121,6 +123,7 @@ export class MidiPopover {
     this.clearBtn.type = 'button';
     this.clearBtn.className = 'scene-mini-link';
     this.clearBtn.textContent = 'Clear All';
+    this.clearBtn.title = 'Clear MIDI mappings';
     this.clearBtn.addEventListener('click', () => this.cb.onClearAll());
     listHead.appendChild(this.clearBtn);
     this.el.appendChild(listHead);
